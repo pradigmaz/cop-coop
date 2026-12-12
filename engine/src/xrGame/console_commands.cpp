@@ -2607,6 +2607,23 @@ public:
 	virtual void Save(IWriter* F) {}
 	virtual void Info(TInfo& I) { xr_strcpy(I, "COOP (host only, internal): the vote for loading a save succeeded"); }
 };
+// COOP: recon2: coop_recon_arm / coop_recon_off -- Lua (coop_saves) calls them on a CLIENT when the host's warning about loading a save arrives / when the host cancels it (Level.cpp: coop_recon_cmd_arm)
+extern void coop_recon_cmd_arm();
+extern void coop_recon_cmd_off();
+class CCC_CoopReconArm : public IConsole_Command {
+public:
+	CCC_CoopReconArm(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { coop_recon_cmd_arm(); }
+	virtual void Save(IWriter* F) {}
+	virtual void Info(TInfo& I) { xr_strcpy(I, "COOP (client, internal): the host announced loading a save; when it closes the server, return to it by itself"); }
+};
+class CCC_CoopReconOff : public IConsole_Command {
+public:
+	CCC_CoopReconOff(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { coop_recon_cmd_off(); }
+	virtual void Save(IWriter* F) {}
+	virtual void Info(TInfo& I) { xr_strcpy(I, "COOP (client, internal): the host cancelled the load, no return"); }
+};
 // COOP: rec3: coop_save [name] (host only): the same as F5 / "save <name>" in a coop game: saves the world AND the players into savedgames\coop\<name> (default: quicksave)
 class CCC_CoopSave : public IConsole_Command {
 public:
@@ -2666,6 +2683,8 @@ void CCC_RegisterCommands()
 	CMD1(CCC_CoopBodyDump, "coop_body_dump"); // COOP-DIAG TEMP rec2
 	CMD1(CCC_CoopSave, "coop_save"); // COOP: rec3 (feature)
 	CMD1(CCC_CoopVoteOk, "coop_vote_ok"); // COOP: votel1
+	CMD1(CCC_CoopReconArm, "coop_recon_arm"); // COOP: recon2
+	CMD1(CCC_CoopReconOff, "coop_recon_off"); // COOP: recon2
 	CMD1(CCC_CoopLoadSlot, "coop_load_slot"); // COOP: rec4b (feature)
 	CMD1(CCC_CoopRecStore, "coop_rec_store"); // COOP-DIAG TEMP rec3
 	CMD1(CCC_CoopCorpseProbe, "coop_corpse_probe"); // COOP-DIAG TEMP corpse1

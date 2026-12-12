@@ -345,15 +345,39 @@ function vote_on_succeeded(args)
 	if not ok then LV("vote_on_succeeded error: " .. tostring(err)) end
 end
 
+-- COOP: recon2: the host loads a slot WITHOUT a vote (the Load button of the Esc menu, ui_coop_load.script): the same 5 s countdown and the same warning to the clients as after a won vote
+-- (the clients return to the host by themselves, see coop_recon_arm). true = the countdown runs (or one is already running): the caller must not load; false = the caller loads at once, as before
+function host_load(slot)
+	local ok, res = pcall(function()
+		if not OnServer() or not slot or slot == "" then return false end
+		if vote_active or load_pending then
+			tip(tr("coop_vote_busy"))
+			return true
+		end
+		load_pending = { slot = slot, at = time_global() + VOTE_COUNTDOWN_MS }
+		LV("the host loads the slot " .. slot .. " without a vote: in " .. tostring(VOTE_COUNTDOWN_MS / 1000) .. " s")
+		tip(fill(tr("coop_load_countdown_host"), slot))
+		pcall(function() coop_net.send("coopload", slot) end)
+		return true
+	end)
+	if not ok then
+		LV("host_load error: " .. tostring(res))
+		return false
+	end
+	return res == true
+end
+
 -- clients: messages of the host (coop_net)
 local function client_load_notice(slot)
 	if OnServer() then return end
 	vote_close_dialog()
 	tip(fill(tr("coop_vote_countdown"), slot))
+	pcall(function() get_console():execute("coop_recon_arm") end) -- COOP: recon2: the engine returns the client to the host by itself when the host closes the server (Level.cpp, coop_recon_*)
 end
 local function client_cancel_notice()
 	if OnServer() then return end
 	tip(tr("coop_vote_cancelled"))
+	pcall(function() get_console():execute("coop_recon_off") end) -- COOP: recon2
 end
 local function vote_register()
 	coop_net.register("coopload", client_load_notice)

@@ -255,6 +255,11 @@ bool CLevel::net_start5				()
 	};
 	return true;
 }
+// COOP: recon2 (Level.cpp): the client returns to the host by itself after the host loaded another world
+extern bool coop_recon_retry_wanted();
+extern void coop_recon_retry_start(char* client_options);
+extern void coop_recon_on_success();
+
 bool CLevel::net_start6				()
 {
 	PROF_EVENT("CLevel::net_start6");
@@ -265,6 +270,7 @@ bool CLevel::net_start6				()
 	pApp->LoadEnd				();
 
 	if(net_start_result_total){
+		coop_recon_on_success(); // COOP: recon2
 		if (strstr(Core.Params,"-$")) {
 			string256				buf,cmd,param;
 			sscanf					(strstr(Core.Params,"-$")+2,"%[^ ] %[^ ] ",cmd,param);
@@ -273,6 +279,14 @@ bool CLevel::net_start6				()
 		}
 	}else{
 		Msg				("! Failed to start client. Check the connection or level existance.");
+		// COOP: recon2: the client is returning to the host and the host does not answer yet: start again (the level is deleted first, as in the cases below)
+		if (!m_caServerOptions.size() && !psNET_direct_connect && !g_dedicated_server && coop_recon_retry_wanted())
+		{
+			char* recon_options = xr_strdup(m_caClientOptions.c_str());
+			DEL_INSTANCE	(g_pGameLevel);
+			coop_recon_retry_start(recon_options);
+			return true;
+		}
 		
 		if (m_connect_server_err==xrServer::ErrConnect&&!psNET_direct_connect && !g_dedicated_server) 
 		{

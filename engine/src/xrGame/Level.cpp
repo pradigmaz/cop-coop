@@ -538,6 +538,88 @@ void CLevel::ProcessGameEvents		()
 		Game().m_WeaponUsageStatistic->Send_Check_Respond();
 }
 
+// COOP: recon2 -- the client returns to the host by itself after the host loaded another world (a won vote or the Load button of the Esc menu of the host).
+//   coop_recon_arm (console; Lua calls it on a CLIENT when the host's warning arrives): the next "server shutdown" within COOP_RECON_ARM_MS starts the return.
+//   coop_recon_off (console; Lua: the host cancelled the load): everything off.
+//   The return is CLevel::MakeReconnect(), the engine's own way for a map change: disconnect + start with the stored client options; the main menu is not shown.
+//   The host is still loading, so the start fails: CLevel::net_start6 starts again COOP_RECON_PAUSE_MS after the previous start, until COOP_RECON_BUDGET_MS have passed since the first return.
+//   Off: by coop_recon_off, by the first successful start (net_start6), by the time. Solo, the host and an ordinary exit of a client never reach it: every path needs the armed state, which
+//   only the console command sets, only on a client of a multiplayer game, and the reason of the break must be "st_server_shutdown" (a kick, a lost connection, a ban: no return).
+static const size_t COOP_RECON_ARM_MS    = 15000;
+static const size_t COOP_RECON_BUDGET_MS = 300000;
+static const size_t COOP_RECON_PAUSE_MS  = 5000;
+static size_t g_coop_recon_arm_until = 0;      // armed until this moment (CPU::GetTickCount), 0 = not armed
+static size_t g_coop_recon_until     = 0;      // the return runs: new starts are made until this moment, 0 = not running
+static size_t g_coop_recon_attempt   = 0;      // when the last start was made
+static bool   g_coop_recon_other     = false;  // the last break of the connection had another reason than "st_server_shutdown"
+
+void coop_recon_cmd_arm()
+{
+	if (!g_pGameLevel || OnServer() || IsGameTypeSingle()) return; // a client of a multiplayer game only
+	g_coop_recon_other     = false;
+	g_coop_recon_until     = 0;
+	g_coop_recon_arm_until = CPU::GetTickCount() + COOP_RECON_ARM_MS;
+	Msg("[coop-recon] armed: the host announced a load");
+}
+
+void coop_recon_cmd_off()
+{
+	if (g_coop_recon_arm_until || g_coop_recon_until) Msg("[coop-recon] off");
+	g_coop_recon_arm_until = 0;
+	g_coop_recon_until     = 0;
+}
+
+// CLevel::OnFrame, the connection of a client of a multiplayer game is broken: true = return to the host (the caller calls MakeReconnect)
+static bool coop_recon_on_break()
+{
+	const size_t now = CPU::GetTickCount();
+	const bool running = g_coop_recon_until > now;
+	const bool armed   = g_coop_recon_arm_until > now;
+	if (!running && !armed) return false;
+	if (g_coop_recon_other)
+	{
+		Msg("[coop-recon] the connection was broken for another reason than the host closing the server: no return");
+		coop_recon_cmd_off();
+		return false;
+	}
+	if (!running)
+	{
+		g_coop_recon_until     = now + COOP_RECON_BUDGET_MS;
+		g_coop_recon_arm_until = 0;
+		g_coop_recon_attempt   = now;
+		Msg("[coop-recon] the host closed the server after its warning: returning to the host (starts for %u s)", u32(COOP_RECON_BUDGET_MS / 1000));
+	}
+	MainMenu()->SetErrorDialog(CMainMenu::ErrNoError); // no "disconnected" box later
+	return true;
+}
+
+// CLevel::net_start6, a failed start of a client: true = the return is running, start again
+bool coop_recon_retry_wanted()
+{
+	return g_coop_recon_until > CPU::GetTickCount();
+}
+
+// the level is already deleted by the caller; waits until COOP_RECON_PAUSE_MS have passed since the last start and starts again (takes the ownership of client_options)
+void coop_recon_retry_start(char* client_options)
+{
+	const size_t spent = CPU::GetTickCount() - g_coop_recon_attempt;
+	if (spent < COOP_RECON_PAUSE_MS) Sleep(DWORD(COOP_RECON_PAUSE_MS - spent));
+	g_coop_recon_attempt = CPU::GetTickCount();
+	Msg("[coop-recon] the host does not answer yet: the next start");
+	MainMenu()->SetErrorDialog(CMainMenu::ErrNoError);
+	g_pEventManager->Event.Defer("KERNEL:start", size_t(xr_strdup("")), size_t(client_options));
+}
+
+// CLevel::net_start6, a successful start of any level
+void coop_recon_on_success()
+{
+	if (!g_coop_recon_arm_until && !g_coop_recon_until) return;
+	Msg("[coop-recon] connected: the return is over");
+	g_coop_recon_arm_until = 0;
+	g_coop_recon_until     = 0;
+	MainMenu()->SetErrorDialog(CMainMenu::ErrNoError);
+}
+
 void CLevel::MakeReconnect()
 {
 	if (!g_pEventManager->Event.Peek("KERNEL:disconnect"))
@@ -589,6 +671,13 @@ void CLevel::OnFrame()
 			Msg("--- I'm disconnected, so clear all objects...");
 #endif // #ifdef DEBUG
 			ClearAllObjects();
+		}
+
+		// COOP: recon2: the host closed the server after its warning about a load: return to the host (MakeReconnect), no main menu
+		if (OnClient() && !IsGameTypeSingle() && coop_recon_on_break())
+		{
+			MakeReconnect();
+			return;
 		}
 
 		g_pEventManager->Event.Defer("kernel:disconnect");
@@ -1252,6 +1341,7 @@ void CLevel::OnAlifeSimulatorLoaded()
 
 void CLevel::OnSessionTerminate		(LPCSTR reason)
 {
+	g_coop_recon_other = !(reason && !xr_strcmp(reason, "st_server_shutdown")); // COOP: recon2
 	MainMenu()->OnSessionTerminate(reason);
 }
 
