@@ -226,6 +226,10 @@ local function cs_shelter_tick(el)
     local now = time_global()
     lz_nm_surge_cover.update(now)
     local safe = lz_nm_surge_cover.actor_in_dynamic_cover() and true or false
+    if (cs.dbg_next or 0) <= now then -- COOP-DIAG TEMP rec4a2: shelter state of this client every 4 s (the surge kill in a shelter after a respawn)
+        cs.dbg_next = now + 4000
+        coop_log("[coop-surge] COOP-DIAG TEMP client shelter: el=" .. string.format("%.0f", el) .. " safe=" .. tostring(safe) .. " late=" .. tostring(cs.late) .. " cover_started=" .. tostring(cs.cover_started) .. " task_given=" .. tostring(m.task_given) .. " actor=" .. tostring(db.actor and db.actor:id()))
+    end
     if cs.cover_sent ~= safe or now >= (cs.cover_next or 0) then
         cs.cover_sent = safe
         cs.cover_next = now + 1000
@@ -373,6 +377,10 @@ local function coop_surge_damage_tick(my_id)
                 if not rep_ok then rep = -1 end
                 local in_static = coop_remote_in_static_cover(m, o:position())
                 local safe = in_static or rep == 1
+                if sd.logged < 150 then -- COOP-DIAG TEMP rec4a2: the verdict of the host for every remote player, once a second from 140 s
+                    sd.logged = sd.logged + 1
+                    coop_log("[coop-surge] COOP-DIAG TEMP host verdict id=" .. tostring(id) .. " dsec=" .. tostring(dsec) .. " rep=" .. tostring(rep) .. " static=" .. tostring(in_static) .. " safe=" .. tostring(safe))
+                end
                 if not safe then
                     if dsec >= 185 then
                         o:kill(o)
@@ -494,6 +502,7 @@ function coop_actor_binder:become_local()
     self.watch_pending = true -- COOP: watch after reconnect
     coop_restore_input("local actor bound") -- COOP: surge fix
     coop_surge_reset() -- COOP: surge effects (3a)
+    pcall(function() coop_irc.on_coop_enter() end) -- COOP: irc1 (K0): the IRC chat switches to the coop profile (once per coop session)
 end
 
 -- COOP: host only. (1) The stash manager is driven by the player, not by the solo hero (it also runs from bind_stalker while the hero exists; it is throttled and idempotent).
@@ -693,6 +702,7 @@ function coop_actor_binder:net_destroy()
         if focus and type(focus.reset) == "function" then pcall(focus.reset) end
         if db.actor and db.actor:id() == self.object:id() then db.del_actor() end
         self.is_local = false
+        pcall(function() coop_irc.on_coop_leave() end) -- COOP: irc1 (K0): the local coop actor is gone (a solo game brings the IRC profile back)
     end
     coop_players[self.object:id()] = nil -- COOP: player registry (3b)
     object_binder.net_destroy(self)

@@ -50,6 +50,10 @@ $rel = @(
     # COOP: saves of the co-op world: player records in the save file, snapshots, join logic (Lua part + its mod_script registration; rec3, rec4a2)
     'gamedata\scripts\coop_saves.script',
     'gamedata\configs\mod_script_zz_coop_saves.ltx',
+    # COOP: irc1 (K0): the IRC chat switches to our own channel in coop (script + autoload + the channel settings; hook lines in coop_actor.script)
+    'gamedata\scripts\coop_irc.script',
+    'gamedata\configs\mod_script_zz_coop_irc.ltx',
+    'gamedata\configs\coop_irc.ltx',
     'gamedata\configs\ui\coop_options.xml',
     'gamedata\configs\mod_system_coop_fonts.ltx',
     'gamedata\configs\mod_script_zz_coop_options.ltx',
