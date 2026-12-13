@@ -499,6 +499,14 @@ void CHudItem::on_a_hud_attach()
 	m_eBonePartAnimationsFlags.set(EBPAnimsFlags::abpf_firemode, (HudAnimationExist("anm_bp_firemode_state_auto") || HudAnimationExist("anm_bp_firemode_state_1")));
 }
 
+// COOP: hudfix1 -- the hand motion table of the attached hud item can be broken (crash after a record rejoin: access violation at null+8
+// in unordered_map::operator[] <- has_motion <- HudAnimationExist <- PlayAnimDeviceSwitch). The reason is not known yet: catch the fault and log what we see. Kept as a permanent guard (decision of Nikita, 2026-12-13).
+static bool coop_hud_has_motion_seh(player_hud_motion_container& c, const shared_str& name, bool& broken)
+{
+	__try { return c.has_motion(name); }
+	__except (EXCEPTION_EXECUTE_HANDLER) { broken = true; return false; }
+}
+
 bool CHudItem::HudAnimationExist(const shared_str& anim_name)
 {
 	if (Level().CurrentControlEntity() != object().H_Parent())
@@ -507,7 +515,16 @@ bool CHudItem::HudAnimationExist(const shared_str& anim_name)
 	auto HID = HudItemData();
 	if (HID)
 	{
-		return HID->m_hand_motions.has_motion(anim_name);
+		bool coop_broken = false; // COOP: hudfix1
+		const bool coop_res = coop_hud_has_motion_seh(HID->m_hand_motions, anim_name, coop_broken); // COOP: hudfix1
+		if (coop_broken) // COOP: hudfix1
+		{
+			static u32 coop_cnt = 0;
+			if (coop_cnt++ < 20)
+				Msg("! [coop-hudfix1] the hand motion table of the hud item is broken: hud=%s anim=%s item=%p pooled=%d anims=%u names=%u attached0=%p attached1=%p", HudSection().c_str(), anim_name.c_str(), (void*)HID, (int)g_player_hud->coop_is_pooled(HID), (u32)HID->m_hand_motions.m_anims.size(), (u32)HID->m_hand_motions.m_names.size(), (void*)g_player_hud->attached_item(0), (void*)g_player_hud->attached_item(1));
+			return false;
+		}
+		return coop_res;
 	}
 	else
 	{

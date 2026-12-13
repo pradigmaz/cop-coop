@@ -288,6 +288,7 @@ public:
 
 	attachable_hud_item* create_hud_item(const shared_str& sect);
 	void			RemoveHudItem		(const shared_str& sect);
+	bool			coop_is_pooled		(const attachable_hud_item* p) const; // COOP: hudfix1
 	void			attach_item			(CHudItem* item);
 	bool			allow_activation	(CHudItem* item);
 	attachable_hud_item* attached_item	(u16 item_idx)	{return m_attached_items[item_idx];};

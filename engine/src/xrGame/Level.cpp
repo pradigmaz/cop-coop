@@ -538,6 +538,9 @@ void CLevel::ProcessGameEvents		()
 		Game().m_WeaponUsageStatistic->Send_Check_Respond();
 }
 
+// COOP: recon3 -- two changes. (1) COOP_RECON_ARM_MS 15 s -> 60 s. In the test of 2026-12-13 (three players, two games on one PC, a weak laptop) both clients got
+//   "ClosedByPeer" after the warning of the host, but the return did not start and the log had no line about it: coop_recon_on_break left silently because the 15 s had passed.
+//   (2) the log lines of this code tell the time (ms) between the warning and the break, also when the arm window had expired. COOP_RECON_BUDGET_MS is not changed.
 // COOP: recon2 -- the client returns to the host by itself after the host loaded another world (a won vote or the Load button of the Esc menu of the host).
 //   coop_recon_arm (console; Lua calls it on a CLIENT when the host's warning arrives): the next "server shutdown" within COOP_RECON_ARM_MS starts the return.
 //   coop_recon_off (console; Lua: the host cancelled the load): everything off.
@@ -545,9 +548,10 @@ void CLevel::ProcessGameEvents		()
 //   The host is still loading, so the start fails: CLevel::net_start6 starts again COOP_RECON_PAUSE_MS after the previous start, until COOP_RECON_BUDGET_MS have passed since the first return.
 //   Off: by coop_recon_off, by the first successful start (net_start6), by the time. Solo, the host and an ordinary exit of a client never reach it: every path needs the armed state, which
 //   only the console command sets, only on a client of a multiplayer game, and the reason of the break must be "st_server_shutdown" (a kick, a lost connection, a ban: no return).
-static const size_t COOP_RECON_ARM_MS    = 15000;
+static const size_t COOP_RECON_ARM_MS    = 60000; // COOP: recon3 (was 15000)
 static const size_t COOP_RECON_BUDGET_MS = 300000;
 static const size_t COOP_RECON_PAUSE_MS  = 5000;
+static size_t g_coop_recon_arm_at    = 0;      // COOP: recon3: when the last warning of the host came (CPU::GetTickCount); only for the log lines, 0 = none
 static size_t g_coop_recon_arm_until = 0;      // armed until this moment (CPU::GetTickCount), 0 = not armed
 static size_t g_coop_recon_until     = 0;      // the return runs: new starts are made until this moment, 0 = not running
 static size_t g_coop_recon_attempt   = 0;      // when the last start was made
@@ -558,13 +562,15 @@ void coop_recon_cmd_arm()
 	if (!g_pGameLevel || OnServer() || IsGameTypeSingle()) return; // a client of a multiplayer game only
 	g_coop_recon_other     = false;
 	g_coop_recon_until     = 0;
-	g_coop_recon_arm_until = CPU::GetTickCount() + COOP_RECON_ARM_MS;
+	g_coop_recon_arm_at    = CPU::GetTickCount(); // COOP: recon3
+	g_coop_recon_arm_until = g_coop_recon_arm_at + COOP_RECON_ARM_MS;
 	Msg("[coop-recon] armed: the host announced a load");
 }
 
 void coop_recon_cmd_off()
 {
 	if (g_coop_recon_arm_until || g_coop_recon_until) Msg("[coop-recon] off");
+	g_coop_recon_arm_at = 0; // COOP: recon3
 	g_coop_recon_arm_until = 0;
 	g_coop_recon_until     = 0;
 }
@@ -575,7 +581,16 @@ static bool coop_recon_on_break()
 	const size_t now = CPU::GetTickCount();
 	const bool running = g_coop_recon_until > now;
 	const bool armed   = g_coop_recon_arm_until > now;
-	if (!running && !armed) return false;
+	if (!running && !armed)
+	{
+		// COOP: recon3: the break came after the arm window (or without a warning): the old code left here without a line in the log
+		if (g_coop_recon_arm_at)
+		{
+			Msg("[coop-recon] the connection was broken %u ms after the host's warning, the arm window of %u ms had expired: no return", u32(now - g_coop_recon_arm_at), u32(COOP_RECON_ARM_MS));
+			g_coop_recon_arm_at = 0;
+		}
+		return false;
+	}
 	if (g_coop_recon_other)
 	{
 		Msg("[coop-recon] the connection was broken for another reason than the host closing the server: no return");
@@ -587,7 +602,8 @@ static bool coop_recon_on_break()
 		g_coop_recon_until     = now + COOP_RECON_BUDGET_MS;
 		g_coop_recon_arm_until = 0;
 		g_coop_recon_attempt   = now;
-		Msg("[coop-recon] the host closed the server after its warning: returning to the host (starts for %u s)", u32(COOP_RECON_BUDGET_MS / 1000));
+		Msg("[coop-recon] the host closed the server %u ms after its warning: returning to the host (starts for %u s)", u32(now - g_coop_recon_arm_at), u32(COOP_RECON_BUDGET_MS / 1000)); // COOP: recon3
+		g_coop_recon_arm_at = 0; // COOP: recon3
 	}
 	MainMenu()->SetErrorDialog(CMainMenu::ErrNoError); // no "disconnected" box later
 	return true;
@@ -615,6 +631,7 @@ void coop_recon_on_success()
 {
 	if (!g_coop_recon_arm_until && !g_coop_recon_until) return;
 	Msg("[coop-recon] connected: the return is over");
+	g_coop_recon_arm_at = 0; // COOP: recon3
 	g_coop_recon_arm_until = 0;
 	g_coop_recon_until     = 0;
 	MainMenu()->SetErrorDialog(CMainMenu::ErrNoError);

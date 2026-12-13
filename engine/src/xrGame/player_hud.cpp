@@ -2072,6 +2072,15 @@ attachable_hud_item* player_hud::create_hud_item(const shared_str& sect)
 	return	res;
 }
 
+// COOP: hudfix1 -- is this attachable hud item still in the pool? (an item that was deleted is not)
+bool player_hud::coop_is_pooled(const attachable_hud_item* p) const
+{
+	for (const attachable_hud_item* it : m_pool)
+		if (it == p)
+			return true;
+	return false;
+}
+
 void player_hud::RemoveHudItem(const shared_str& sect)
 {
 	attachable_hud_item* itm = nullptr;
