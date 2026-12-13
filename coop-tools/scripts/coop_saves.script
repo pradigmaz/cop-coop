@@ -183,12 +183,26 @@ local function nick_option()
 	return ""
 end
 
+-- COOP: nick1: the nick for the restart of the HOST after a load = the name of his own actor (the engine names the actor of a player after the player).
+-- The record of a player is looked up by nick, and coop_last_nick.txt may hold another nick (the last one typed in the Co-op window).
+-- No actor (no level, dead host) or an empty name: the old behaviour (the file). A name that cannot go into the option (e.g. the Windows user name in Cyrillic): "" = the engine takes the same name again.
+local function own_nick_option()
+	local ok, nick = pcall(function() if db.actor then return db.actor:name() end return nil end)
+	if not ok or type(nick) ~= "string" then return nick_option() end
+	nick = nick:match("^%s*(.-)%s*$") or ""
+	if nick == "" then return nick_option() end
+	if #nick <= NICK_MAX and nick:match("^[A-Za-z0-9_%-%.]+$") ~= nil then return "/name=" .. nick end
+	return ""
+end
+
 -- the same console commands as the Load button of the Load window (ui_coop_load.script, DoLoad); the engine puts KERNEL:disconnect before KERNEL:start itself
 local function vote_do_load(slot)
 	LV("loading the slot " .. tostring(slot))
 	local console = get_console()
 	console:execute("coop_load_slot " .. slot)
-	console:execute("start server(pripyat_full/freemp) client(localhost" .. nick_option() .. ")")
+	local opt = own_nick_option() -- COOP: nick1
+	LV("the host comes back as " .. (opt ~= "" and opt or "(the default name of the engine)"))
+	console:execute("start server(pripyat_full/freemp) client(localhost" .. opt .. ")")
 end
 
 -- which autosave slot is written next: the first missing of autosave_1..3, else the oldest
