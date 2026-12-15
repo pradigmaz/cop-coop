@@ -2,4 +2,4 @@
 __version__ = "1.0.0"
 
 NAME = "Chronicles of Pripyat: Co-op"
-THREAD_URL = ""  # link to the forum thread of the project (https only); while it is empty the "Open thread" button is off
+THREAD_URL = "https://ap-pro.ru/forums/topic/16009-chronicles-of-pripyat-co-op/"  # COOP: forum thread of the project (https only); if it is empty the "Open thread" button is off
