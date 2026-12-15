@@ -25,6 +25,19 @@ def git(args, cwd, check=True):
     return r
 
 
+def identity():
+    """COOP: the temporary repository of a publish has no git identity (a fresh `git init` knows nothing, and the PC may have no global one).
+    Take the author of the developer repository this script lies in; the global git config of the PC is never touched."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    out = []
+    for key in ("user.name", "user.email"):
+        value = git(["config", key], here, check=False).stdout.strip()
+        if not value:
+            raise SystemExit("git has no %s for the repository around %s. Set it there (git config %s \"...\") and run again." % (key, here, key))
+        out.append("%s=%s" % (key, value))
+    return out
+
+
 def _rm(func, path, exc):
     os.chmod(path, stat.S_IWRITE)
     func(path)
@@ -67,12 +80,13 @@ def main():
     if a.no_push:
         print("--no-push: nothing sent. Look at the tree, then run again without --no-push.")
         return
+    ident = identity()  # before any work is done: a missing identity must stop the run early and say why
     work = tempfile.mkdtemp()
     try:
         shutil.copytree(a.tree, work, dirs_exist_ok=True)
         git(["init", "-b", "coop-release"], work)
         git(["add", "-A"], work)
-        git(["commit", "-m", "coop-release: %s (%s)\n\n%s" % (a.id, a.kord, TRAILERS)], work)
+        git(["-c", ident[0], "-c", ident[1], "commit", "-m", "coop-release: %s (%s)\n\n%s" % (a.id, a.kord, TRAILERS)], work)
         failed = []
         for rem in remotes:
             r = git(["push", "--force", rem, "HEAD:refs/heads/coop-release"], work, check=False)
