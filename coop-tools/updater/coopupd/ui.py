@@ -8,10 +8,10 @@ import tempfile
 import time
 import traceback
 
-from PySide6.QtCore import QLockFile, QThread, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtCore import QLockFile, QSize, QThread, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget,
-                               QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
+                               QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
 from . import NAME, THREAD_URL, __version__, core, icon, service
 
@@ -67,7 +67,43 @@ def crash_log(text):
         pass
 
 
-BANNER_H = 140  # COOP: height of the home banner in px
+BANNER_H = 170      # COOP: comfortable height of the home banner (logical px)
+BANNER_MIN_H = 72   # COOP: the banner shrinks to this when the window is low
+BANNER_MAX_H = 230  # COOP: and grows to this in a tall window
+
+
+class Banner(QWidget):
+    """COOP: the picture of the project on the home page. Always centred, scaled to the free space with its proportions kept
+    (never larger than the file itself), redrawn at the real pixel size of the screen so it is sharp at 125-200% Windows scaling."""
+
+    def __init__(self, pixmap, text):
+        super().__init__()
+        self._src = pixmap
+        self._cache = (None, None)
+        self.setMinimumHeight(BANNER_MIN_H)
+        self.setMaximumHeight(BANNER_MAX_H)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.setToolTip(text)
+        self.setAccessibleName(text)
+
+    def sizeHint(self):
+        return QSize(int(BANNER_H * self._src.width() / self._src.height()), BANNER_H)
+
+    def target_size(self):
+        k = min(self.width() / self._src.width(), self.height() / self._src.height(), 1.0)
+        return max(1, int(self._src.width() * k)), max(1, int(self._src.height() * k))
+
+    def paintEvent(self, _event):
+        tw, th = self.target_size()
+        dpr = self.devicePixelRatioF()
+        key = (tw, th, dpr)
+        if self._cache[0] != key:
+            pm = self._src.scaled(max(1, int(tw * dpr)), max(1, int(th * dpr)), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            pm.setDevicePixelRatio(dpr)
+            self._cache = (key, pm)
+        p = QPainter(self)
+        p.drawPixmap((self.width() - tw) // 2, (self.height() - th) // 2, self._cache[1])
+        p.end()
 
 
 def asset(name):
@@ -115,7 +151,7 @@ class MainWindow(QWidget):
         self.setObjectName("root")
         self.setWindowTitle(TITLE)
         self.resize(900, 600)  # COOP: the home banner made the page taller (was 900x580, minimum 780x520)
-        self.setMinimumSize(780, 570)
+        self.setMinimumSize(780, 560)
         self.game, self.source, self.settings, self.runner = game_dir, source, settings, runner
         self.exe_path = exe_path  # set only when running as the built exe (self-update works only then)
         self.release_instance = lambda: None  # run() puts the single-instance unlock here: the new exe must be able to start
@@ -204,17 +240,14 @@ class MainWindow(QWidget):
         self.home_title_text = "Неофициальный кооператив для Chronicles of Pripyat"
         banner_pm = QPixmap(asset("coop_banner.png"))
         if not banner_pm.isNull():
-            banner_pm = banner_pm.scaledToHeight(BANNER_H, Qt.SmoothTransformation)
-            self.home_title = QLabel()  # no word wrap: a wrapped label does not get the height of its picture from Qt
-            self.home_title.setPixmap(banner_pm)
-            self.home_title.setFixedHeight(banner_pm.height() + 4)
-            self.home_title.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-            self.home_title.setToolTip(self.home_title_text)
-            self.home_title.setAccessibleName(self.home_title_text)
+            self.home_title = Banner(banner_pm, self.home_title_text)
         else:
             self.home_title = label(self.home_title_text, "title", wrap=True)
-        lay.addWidget(self.home_title)
-        lay.addWidget(label("Играйте в Припяти вместе с друзьями.", "muted"))
+            self.home_title.setAlignment(Qt.AlignHCenter)
+        lay.addWidget(self.home_title, 6)
+        sub = label("Играйте в Припяти вместе с друзьями.", "muted")
+        sub.setAlignment(Qt.AlignHCenter)
+        lay.addWidget(sub)
 
         card = QFrame()
         card.setObjectName("card")
@@ -269,7 +302,7 @@ class MainWindow(QWidget):
         cl.addSpacing(6)
         cl.addLayout(row)
         lay.addWidget(card)
-        lay.addStretch(1)
+        lay.addStretch(1)  # COOP: weak next to the banner (stretch 6): free height goes to the banner first
         return page
 
     def _versions(self):

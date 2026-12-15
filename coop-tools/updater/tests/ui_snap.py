@@ -59,6 +59,9 @@ def main(outdir):
     app.setWindowIcon(icon.qicon())
     settings = service.Settings(os.path.join(d, "settings.json"))
     win = ui.MainWindow(game, core.Source([base], retries=1, timeout=3), settings, runner=fake_runner)
+    if os.environ.get("SNAP_SIZE"):  # COOP: e.g. SNAP_SIZE=780x540 to look at the smallest window or 1600x900 at a big one
+        w_, h_ = os.environ["SNAP_SIZE"].split("x")
+        win.resize(int(w_), int(h_))
     win.show()
 
     def spin(cond, timeout=40):
@@ -124,7 +127,7 @@ def main(outdir):
     page(3)
     snap("07b_about")
     page(0)
-    assert ("Неофициальный" in win.home_title_text) and not win.home_title.pixmap().isNull() and win.btn_thread.isEnabled() and ui.THREAD_URL.startswith("https://ap-pro.ru/")
+    assert ("Неофициальный" in win.home_title_text) and isinstance(win.home_title, ui.Banner) and win.btn_thread.isEnabled() and ui.THREAD_URL.startswith("https://ap-pro.ru/")
 
     # 4. cancel in the middle of an update: the game keeps the old files
     before = {r: open(os.path.join(game, *r.split("/")), "rb").read() for r in ("bin/xrGame.dll",)}
