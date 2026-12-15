@@ -145,6 +145,24 @@ def label(text="", name=None, wrap=False):
     return w
 
 
+class WrapLabel(QLabel):
+    """COOP: a word-wrapped label inside a card that is centred by alignment was squeezed below the height its text needs
+    (the last line was clipped on a laptop whose font breaks the lines differently). It keeps the height needed at its real width."""
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        h = self.heightForWidth(self.width())
+        if h > 0 and h != self.minimumHeight():
+            self.setMinimumHeight(h)
+
+
+def wrap_label(text="", name=None, wrap=True):  # COOP: label() for text that must never be clipped
+    w = WrapLabel(text)
+    if name:
+        w.setObjectName(name)
+    w.setWordWrap(wrap)
+    return w
+
+
 class MainWindow(QWidget):
     def __init__(self, game_dir, source, settings, runner=None, exe_path=None):
         super().__init__()
@@ -372,7 +390,7 @@ class MainWindow(QWidget):
         outer.addStretch(1)
         card = QFrame()
         card.setObjectName("card")
-        card.setMaximumWidth(470)
+        card.setFixedWidth(470)  # COOP: fixed width. A card sized by its content was 300-470 px wide depending on the font, and the wrapped note was clipped
         cl = QVBoxLayout(card)
         cl.setContentsMargins(26, 20, 26, 22)
         cl.setSpacing(10)
@@ -409,9 +427,8 @@ class MainWindow(QWidget):
         row.addStretch(1)
         cl.addLayout(row)
         cl.addWidget(self._sep())
-        note = label("Неофициальный кооперативный аддон для мода Chronicles of Pripyat. Разрабатывается отдельно от автора мода. "
+        note = wrap_label("Неофициальный кооперативный аддон для мода Chronicles of Pripyat. Разрабатывается отдельно от автора мода. "
                      "Для игры нужен сам мод: его ставит и обновляет лаунчер Корда, а этот апдейтер ставит только файлы кооператива.", "muted", wrap=True)
-        note.setMinimumHeight(118)  # a wrapped label inside a card is not given its full height by Qt: reserve it
         note.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         cl.addWidget(note)
         outer.addWidget(card, 0, Qt.AlignHCenter)

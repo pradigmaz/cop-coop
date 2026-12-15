@@ -126,6 +126,8 @@ def main(outdir):
     snap("07_settings")
     page(3)
     snap("07b_about")
+    wraps = win.pages.widget(3).findChildren(ui.WrapLabel)  # COOP: the wrapped note on the About page must show all its lines (it was clipped on a laptop in 1.0.0)
+    assert wraps and all(l.heightForWidth(l.width()) <= l.height() for l in wraps), "About page text is clipped"
     page(0)
     assert ("Неофициальный" in win.home_title_text) and isinstance(win.home_title, ui.Banner) and win.btn_thread.isEnabled() and ui.THREAD_URL.startswith("https://ap-pro.ru/")
 
