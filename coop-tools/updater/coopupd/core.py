@@ -33,7 +33,12 @@ except ImportError:  # Linux/macOS (tests)
     import fcntl
 
 # Built-in sources, tried in this order. Mirrors for players who cannot reach GitHub are added here or through "mirrors" of latest.json.
-DEFAULT_BASES = ["https://raw.githubusercontent.com/sirhimus/cop-coop/coop-release/"]
+# COOP: GitHub first, then the GitLab and Gitea mirrors, so a player who cannot reach GitHub works from the first launch (before any latest.json is read).
+DEFAULT_BASES = [
+    "https://raw.githubusercontent.com/sirhimus/cop-coop/coop-release/",
+    "https://gitlab.com/coop-group/cop-coop/-/raw/coop-release/",
+    "https://gitea.com/sirhimus/cop-coop/raw/branch/coop-release/",
+]
 UA = "CoopUpdater/1"
 CHUNK = 256 * 1024
 
