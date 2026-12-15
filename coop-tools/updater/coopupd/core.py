@@ -36,7 +36,7 @@ except ImportError:  # Linux/macOS (tests)
 # COOP: GitHub first, then the GitLab and Gitea mirrors, so a player who cannot reach GitHub works from the first launch (before any latest.json is read).
 DEFAULT_BASES = [
     "https://raw.githubusercontent.com/sirhimus/cop-coop/coop-release/",
-    "https://gitlab.com/coop-group/cop-coop/-/raw/coop-release/",
+    "https://gitlab.com/coop-group3741651/coop-project/-/raw/coop-release/",  # COOP: real GitLab path (the group slug and the project slug differ from their display names)
     "https://gitea.com/sirhimus/cop-coop/raw/branch/coop-release/",
 ]
 UA = "CoopUpdater/1"

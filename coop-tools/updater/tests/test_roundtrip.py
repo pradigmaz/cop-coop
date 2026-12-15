@@ -234,7 +234,7 @@ class T(unittest.TestCase):
         self.assertEqual(core.raw_base("gitlab", "u", "r"), "https://gitlab.com/u/r/-/raw/coop-release/")
         self.assertEqual(core.raw_base("codeberg", "u", "r"), "https://codeberg.org/u/r/raw/branch/coop-release/")
         self.assertEqual(core.raw_base("gitea", "u", "r", host="gitea.com"), "https://gitea.com/u/r/raw/branch/coop-release/")
-        self.assertEqual(core.DEFAULT_BASES, [core.raw_base("github", "sirhimus", "cop-coop"), core.raw_base("gitlab", "coop-group", "cop-coop"),
+        self.assertEqual(core.DEFAULT_BASES, [core.raw_base("github", "sirhimus", "cop-coop"), core.raw_base("gitlab", "coop-group3741651", "coop-project"),
                                               core.raw_base("gitea", "sirhimus", "cop-coop", host="gitea.com")])
         self.assertTrue(all(b.startswith("https://") and b.endswith("/") for b in core.DEFAULT_BASES))
         self.publish("v0.2.0-alpha")  # the list of mirrors is kept when a later publish does not name it
