@@ -966,15 +966,14 @@ function impl.finish_native_task(order, state)
 '@
 $n = $n.Replace("`r`n", "`n")
 Plan-LiteralChain $files13 'lz_orders.script (personal orders): hunk 11/24 (finish_native_task: not for a client)' $n $o $n
+# COOP: eng324/dev.148: Kord added lines (the minios shop points) between the function header and the loop, so the anchor is the header line only.
 $o = @'
 local function refresh_point_markers()
-	for point_id, _ in pairs(drop_points) do
 '@
 $o = $o.Replace("`r`n", "`n")
 $n = @'
 local function refresh_point_markers()
 	if coop_remote_key then return end -- COOP: the map marks of a client are made on the client machine
-	for point_id, _ in pairs(drop_points) do
 '@
 $n = $n.Replace("`r`n", "`n")
 Plan-LiteralChain $files13 'lz_orders.script (personal orders): hunk 12/24 (refresh_point_markers: not for a client)' $n $o $n
