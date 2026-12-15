@@ -111,12 +111,30 @@ void CGroupHierarchyHolder::unregister_in_group			(CEntity *member)
 	VERIFY						(member);
 	MEMBER_REGISTRY::iterator	I = std::find(m_members.begin(),m_members.end(),member);
 	VERIFY3						(I != m_members.end(),"Specified group member cannot be found",*member->cName());
+	// COOP: grpfix1 - release builds have no VERIFY3 above; erase(end()) is undefined behaviour, so skip a member that is not in the list
+	if (I == m_members.end())
+	{
+		static u32 s_coop_grp_log = 0;
+		if (s_coop_grp_log++ < 10)
+			Msg("! [coop] group list: member [%s] not found, erase skipped", *member->cName());
+		return;
+	}
 	m_members.erase				(I);
 }
 
 void CGroupHierarchyHolder::unregister_in_squad			(CEntity *member)
 {
 #ifdef SQUAD_HIERARCHY_HOLDER_USE_LEADER
+	// COOP: grpfix1 - a client runs no squad AI and nothing there reads the leader. Do not walk m_members to pick a new leader: it may
+	// still hold a pointer to an entity that was freed without being unregistered (crash in update_leader, 2026-12-14).
+	if (OnClient())
+	{
+		if (m_leader == member)
+			m_leader = nullptr;
+		if (squad().leader() == member)
+			squad().leader(nullptr);
+		return;
+	}
 	if (leader() && (leader()->ID() == member->ID())) {
 		update_leader					();
 		if (squad().leader()->ID() == member->ID())

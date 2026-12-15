@@ -80,10 +80,14 @@ void CEntity::Die(CObject* who)
 	SetfHealth(-1.f);
 
 	VERIFY(m_registered_member);
-	m_registered_member = false;
-
+	// COOP: grpfix1 - only the server unregistered a dead entity, yet the flag was cleared on a client too, so net_Destroy skipped it
+	// and the group list kept a pointer to the freed corpse (client crash in update_leader, 2026-12-14). A client keeps the
+	// registration now; net_Destroy removes the entity from the list. Server and single-player paths are unchanged.
 	if (OnServer())
+	{
+		m_registered_member = false;
 		Level().seniority_holder().team(g_Team()).squad(g_Squad()).group(g_Group()).unregister_member(this);
+	}
 }
 
 //обновление состояния

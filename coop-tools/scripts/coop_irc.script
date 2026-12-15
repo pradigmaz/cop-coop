@@ -23,9 +23,24 @@ local switch_done     = false -- the coop profile was set in this run of the gam
 local pending_restore = false -- the state file holds a profile to return to
 local solo_since      = nil
 local next_check      = 0
+local retry_next      = 0   -- COOP: irc3: next try of the coop switch (0 = none pending)
+local retry_n         = 0
+local solo_tries      = 0   -- COOP: irc3: failed tries of the return to the solo profile
+
+-- COOP: irc2: which side writes the line (two processes can write to one log)
+local function side()
+    local ok, res = pcall(function()
+        -- COOP: crashfix1: the engine functions below crash while the scripts are being loaded (no level yet)
+        if not (level and level.present and level.present()) then return "init" end
+        if IsGameTypeSingle() then return "solo" end
+        if alife() == nil then return "client" end
+        return "host"
+    end)
+    return ok and res or "?"
+end
 
 local function L(s)
-    local line = "[coop-irc] " .. tostring(s)
+    local line = "[coop-irc] (" .. side() .. ") " .. tostring(s)
     pcall(function()
         local f = io.open(getFS():update_path("$logs$", "coop_lua.log"), "a")
         if f then f:write(line .. "\n") f:close() end
@@ -81,6 +96,13 @@ local function read_config()
     if not cfg.address or not cfg.port or not cfg.channel then return nil, "address, port and channel are required" end
     if cfg.namespace == "" then cfg.namespace = cfg.profile end
     return cfg
+end
+
+-- COOP: cache1: the history namespace of the coop chat profile (coop_stats.script uses it to keep a separate list of players for the coop chat)
+function namespace()
+    local ok, cfg = pcall(read_config)
+    if ok and cfg and cfg.enabled and cfg.namespace and cfg.namespace ~= "" then return cfg.namespace end
+    return nil
 end
 
 -- ===== state file ==========================================================================================================
@@ -161,9 +183,54 @@ local function build_profile(cfg, existing, nick)
     }
 end
 
+-- ===== close the chat session of the old profile (COOP: irc3b) ==============================================================
+-- The helper of Kord's chat belongs to the game process and survives every level load. The new level re-attaches to it and shows the session
+-- of the OLD profile (channel, nick, players, messages) under the NEW one. So the session is closed BEFORE the profile is changed. The new
+-- session is opened by the usual auto login (first open of the PDA) or by hand.
+-- QUIT is only read by the helper when the pipe stays open for a moment (attach + QUIT + close in one millisecond is dropped unread), so
+-- this function works over several calls: 1) reset the chat runtime if it holds the session, 2) attach and send QUIT, 3) wait until the
+-- helper has closed the pipe (2 s at most), then close our end. Returns "closed", "nohelper", "busy (...)" or "error (...)".
+local dq_sent = 0 -- COOP: irc3b: time of our QUIT (0 = not sent)
+local function drop_stale_session(irc)
+    local ok, res = pcall(function()
+        local tr = pf_irc_chat_transport
+        if tr == nil or tr.attach == nil or tr.send == nil or tr.poll == nil or tr.is_started == nil then return "nohelper" end
+        local now = time_global()
+        if dq_sent > 0 and now - dq_sent > 8000 then dq_sent = 0 end -- an old unfinished try
+        local st = irc.get_state()
+        if st.authorized or st.chat_open then irc.disconnect() end
+        local att, why = tr.attach()
+        if not att then
+            why = tostring(why)
+            if why == "helper_not_running_2" or why == "helper_not_running_3" or why == "ffi_unavailable" then
+                local was = dq_sent > 0
+                dq_sent = 0
+                return was and "closed" or "nohelper"
+            end
+            return "busy (" .. why .. ")"
+        end
+        if dq_sent == 0 then
+            if not tr.send({ "QUIT" }) then tr.stop(false) return "busy (QUIT not sent)" end
+            dq_sent = now
+            return "busy (QUIT sent)"
+        end
+        for _ = 1, 16 do -- COOP: irc3c: drain the pipe, the closed end is noticed when it is empty
+            tr.poll(128)
+            if not tr.is_started() then break end
+        end
+        if tr.is_started() and now - dq_sent < 2000 then return "busy (waiting for the helper)" end
+        local timeout = tr.is_started()
+        tr.stop(false)
+        dq_sent = 0
+        return timeout and "closed (timeout)" or "closed"
+    end)
+    if not ok then return "error (" .. tostring(res) .. ")" end
+    return tostring(res)
+end
+
 -- ===== switch to coop / back ===============================================================================================
 -- returns true when there is nothing more to try in this coop session (done, disabled, no addon), false = try again later
-local function switch_to_coop()
+local function switch_to_coop(force) -- COOP: irc3: force = switch even if the old chat session is still busy
     local cfg, err = read_config()
     if not cfg then L("switch skipped: " .. tostring(err)) return true end
     if not cfg.enabled then L("switch skipped: enabled = false in " .. CFG_FILE) return true end
@@ -179,6 +246,13 @@ local function switch_to_coop()
     if active_name ~= "" and active_name ~= cfg.profile then
         write_state(active_name)
         pending_restore = true
+    end
+
+    -- COOP: irc3: the chat session that survived the level load belongs to the old profile: close it before anything is changed
+    if existing == nil or not same_server(existing, cfg) or not channel_ok(existing, cfg) or active_name ~= cfg.profile then
+        local r = drop_stale_session(irc)
+        if r:sub(1, 4) == "busy" and not force then return false end -- on_update tries again
+        L("old chat session before the switch: " .. r)
     end
 
     local ok, e, reconnected
@@ -197,7 +271,7 @@ local function switch_to_coop()
     return true
 end
 
-local function restore_prev()
+local function restore_prev(force) -- COOP: irc3: force = go on even if the old chat session is still busy
     local prev = read_state()
     write_state(nil)
     pending_restore = false
@@ -214,6 +288,13 @@ local function restore_prev()
         return
     end
     if conf.get_profile(prev) == nil then L("restore skipped: the profile '" .. prev .. "' does not exist any more") return end
+    local r = drop_stale_session(irc) -- COOP: irc3
+    if r:sub(1, 4) == "busy" and not force then
+        write_state(prev) -- the old session is busy: the profile comes back on a later try
+        pending_restore = true
+        return false
+    end
+    L("old chat session before the return: " .. r)
     local ok, e, reconnected = irc.activate_profile(prev)
     L("solo game: profile '" .. prev .. "' is back: ok=" .. tostring(ok) .. " err=" .. tostring(e) .. " reconnect=" .. tostring(reconnected))
 end
@@ -223,8 +304,11 @@ function on_coop_enter()
     in_coop = true
     solo_since = nil
     if switch_done then return end
-    local ok, res = pcall(switch_to_coop)
-    if ok then switch_done = (res ~= false) else L("switch error: " .. tostring(res)) end
+    local ok, res = pcall(switch_to_coop, false)
+    if ok then
+        switch_done = (res ~= false)
+        if not switch_done then retry_n = 0 retry_next = time_global() + 300 end -- COOP: irc3
+    else L("switch error: " .. tostring(res)) end
 end
 
 function on_coop_leave()
@@ -233,17 +317,44 @@ end
 
 -- ===== "update" callback: return to the profile of the solo game ===========================================================
 local function on_update()
+    -- COOP: irc3: the old chat session was busy at the coop enter: try again (about 6 s), then switch anyway
+    if in_coop and not switch_done and retry_next > 0 then
+        local rnow = time_global()
+        if rnow >= retry_next then
+            retry_next = rnow + 300
+            retry_n = retry_n + 1
+            local rok, rres = pcall(switch_to_coop, retry_n >= 20)
+            if rok then
+                if rres ~= false then switch_done = true retry_next = 0 end
+            else
+                L("switch error: " .. tostring(rres))
+                retry_next = 0
+            end
+        end
+        return
+    end
     if not pending_restore or in_coop then solo_since = nil return end
     local now = time_global()
     if now < next_check then return end
     next_check = now + CHECK_MS
+    -- COOP: irc2: only a REAL single game brings the old profile back. The solo hero binder also sends "update" while the host of a coop game
+    -- is reloaded (F9, autosave); IsGameTypeSingle() is false there (and on the clients), true only in a solo game.
+    local single = false
+    local sok, sres = pcall(function() return IsGameTypeSingle() end)
+    if sok then single = (sres == true) end
+    if not single then solo_since = nil return end
     if solo_since == nil then solo_since = now return end
     if now - solo_since < SOLO_DWELL_MS then return end
     solo_since = nil
-    local ok, err = pcall(restore_prev)
+    local ok, err = pcall(restore_prev, solo_tries >= 5) -- COOP: irc3 (err is the result of restore_prev when ok)
     if not ok then
         pending_restore = false
         L("restore error: " .. tostring(err))
+    elseif err == false then
+        solo_tries = solo_tries + 1 -- the old chat session was busy: try again at the next check
+        solo_since = now - SOLO_DWELL_MS
+    else
+        solo_tries = 0
     end
 end
 

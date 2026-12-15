@@ -283,9 +283,9 @@ void CUIPdaWnd::SetActiveSubdialog(const shared_str& section)
 	}
 	else if (section == "eptRanking")
 	{
-		if (IsGameTypeSingle()) {
-			m_pActiveDialog = pUIRankingWnd;
-		}
+		// COOP: stats1: the native ranking page is the base of the tab "Statistics" (the cards of Cord are attached to it, see pf_player_stats_ui.attach).
+		// It was set for the single game only, so in coop the tab stayed empty. The page itself does not need A-Life (Show/Update use Actor() and Lua).
+		m_pActiveDialog = pUIRankingWnd;
 	}
 	else if ( section == "eptLogs" )
 	{

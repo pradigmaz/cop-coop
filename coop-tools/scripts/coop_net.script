@@ -98,12 +98,24 @@ register_client("boxtake", function(actor_id, payload)
     if not box_s then return end
     local box = level.object_by_id(tonumber(box_s))
     local item = level.object_by_id(tonumber(item_s))
-    if box and item then pf_dynamic_stashes.on_take_item_from_box(box, item) end
+    if box and item then
+        -- COOP: stats2: the stash found by this client counts for this client (coop_stats compares the world counters before and after)
+        pcall(function() coop_stats.ctx_begin(actor_id) end)
+        local sok, serr = pcall(pf_dynamic_stashes.on_take_item_from_box, box, item)
+        pcall(function() coop_stats.ctx_end() end)
+        if not sok then error(serr, 0) end
+    end
 end)
 
 register_client("boxopen", function(actor_id, payload)
     local box = level.object_by_id(tonumber(payload) or -1)
-    if box then pf_dynamic_stashes.on_inventory_box_open(box) end
+    if box then
+        -- COOP: stats2: see boxtake
+        pcall(function() coop_stats.ctx_begin(actor_id) end)
+        local sok, serr = pcall(pf_dynamic_stashes.on_inventory_box_open, box)
+        pcall(function() coop_stats.ctx_end() end)
+        if not sok then error(serr, 0) end
+    end
 end)
 
 -- ---- personal orders (lz_orders): the board of a client comes from the host, "accept" runs on the host ----

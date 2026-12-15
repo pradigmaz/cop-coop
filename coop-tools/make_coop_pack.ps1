@@ -54,6 +54,8 @@ $rel = @(
     'gamedata\scripts\coop_irc.script',
     'gamedata\configs\mod_script_zz_coop_irc.ltx',
     'gamedata\configs\coop_irc.ltx',
+    'gamedata\scripts\coop_stats.script',
+    'gamedata\configs\mod_script_zz_coop_stats.ltx',
     'gamedata\configs\ui\coop_options.xml',
     'gamedata\configs\mod_system_coop_fonts.ltx',
     'gamedata\configs\mod_script_zz_coop_options.ltx',
