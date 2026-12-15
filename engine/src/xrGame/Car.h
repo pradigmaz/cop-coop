@@ -1026,7 +1026,6 @@ public:
 	u8 CoopTakeEnterSeat() { const u8 s = m_coop_enter_seat; m_coop_enter_seat = 0; return s; }
 	// COOP: "inside" = the player of THIS machine sits in the car (single player: somebody sits in it)
 	bool CoopInside() const;
-	void CoopDiagDump() const; // COOP-DIAG TEMP svcdiag2: console command coop_car_dump (state of the car on THIS machine)
 	virtual void SyncRead(NET_Packet& Packet);
 	virtual void SyncWrite(NET_Packet& Packet);
 private:

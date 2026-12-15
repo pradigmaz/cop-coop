@@ -2506,19 +2506,9 @@ public:
         CCC_CoopSpawnInv(LPCSTR N) : CCC_GSpawnToInventory(N) {}
 };
 extern void coop_seat_go_cmd(int dir); // COOP: seats5 (feature, stays in the release)
-extern void coop_car_dump_cmd(); // COOP-DIAG TEMP svcdiag2
-extern void coop_save_test_cmd(LPCSTR args); // COOP-DIAG TEMP save0
-extern void coop_save_players_cmd(LPCSTR args); // COOP-DIAG TEMP save1a
-extern void coop_item_roundtrip_cmd(LPCSTR args); // COOP-DIAG TEMP rt1
-extern void coop_corpse_probe_cmd(LPCSTR args); // COOP-DIAG TEMP corpse1
-extern void coop_record_test_cmd(LPCSTR args); // COOP-DIAG TEMP rec1
-extern void coop_record_hold_cmd(LPCSTR args); // COOP-DIAG TEMP rec2
-extern void coop_record_apply_cmd(LPCSTR args); // COOP-DIAG TEMP rec2
-extern void coop_record_compare_cmd(LPCSTR args); // COOP-DIAG TEMP rec2
-extern void coop_body_dump_cmd(LPCSTR args); // COOP-DIAG TEMP rec2
 extern void coop_save_cmd(LPCSTR args); // COOP: rec3 (feature)
 extern void coop_load_slot_cmd(LPCSTR args); // COOP: rec4b (feature)
-extern void coop_rec_store_cmd(LPCSTR args); // COOP-DIAG TEMP rec3
+extern void coop_rec_store_cmd(LPCSTR args); // COOP: rec3 (maintenance command)
 extern int g_coop_rec_period; // COOP: rec3
 extern int g_coop_start_money; // COOP: rec4a
 extern int g_coop_kit_always; // COOP: rec4a
@@ -2536,67 +2526,6 @@ public:
 	virtual void Execute(LPCSTR args) { coop_seat_go_cmd(-1); }
 	virtual void Save(IWriter* F) {}
 	virtual void Info(TInfo& I) { xr_strcpy(I, "the passenger of a car moves to the previous free seat (key: bind_console coop_seat_prev kLBRACKET)"); }
-};
-// COOP-DIAG TEMP svcdiag2: coop_car_dump (log the state of the cars within 60 m)
-class CCC_CoopCarDump : public IConsole_Command {
-public:
-	CCC_CoopCarDump(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
-	virtual void Execute(LPCSTR args) { coop_car_dump_cmd(); }
-	virtual void Save(IWriter* F) {}
-	virtual void Info(TInfo& I) { xr_strcpy(I, "COOP diagnostics: write the state of the cars within 60 m to the log"); }
-};
-// COOP-DIAG TEMP save0: coop_save_test [name] (host only): write a test save of the world and log what is in it
-class CCC_CoopSaveTest : public IConsole_Command {
-public:
-	CCC_CoopSaveTest(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
-	virtual void Execute(LPCSTR args) { coop_save_test_cmd(args); }
-	virtual void Save(IWriter* F) {}
-	virtual void Info(TInfo& I) { xr_strcpy(I, "COOP diagnostics (host only): write a test save of the world, name optional (default coop_s0_test), do not load it in single player"); }
-};
-// COOP-DIAG TEMP save1a: coop_save_players (host only): READ ONLY, log what the server holds for every player and his items
-class CCC_CoopSavePlayers : public IConsole_Command {
-public:
-	CCC_CoopSavePlayers(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
-	virtual void Execute(LPCSTR args) { coop_save_players_cmd(args); }
-	virtual void Save(IWriter* F) {}
-	virtual void Info(TInfo& I) { xr_strcpy(I, "COOP diagnostics (host only): log what the server holds for every player and his items, writes nothing"); }
-};
-// COOP-DIAG TEMP rec1: coop_record_test [nick] (host only): builds the player record in memory, parses it back, compares; see game_sv_freemp.cpp
-class CCC_CoopRecordTest : public IConsole_Command {
-public:
-	CCC_CoopRecordTest(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; bLowerCaseArgs = FALSE; }
-	virtual void Execute(LPCSTR args) { coop_record_test_cmd(args); }
-	virtual void Save(IWriter* F) {}
-	virtual void Info(TInfo& I) { xr_strcpy(I, "COOP diagnostics (host only): build the save record of every player (or one nick) in memory, parse it back and compare"); }
-};
-// COOP-DIAG TEMP rec2: coop_record_hold [nick], coop_record_apply <nick|-> [parts], coop_record_compare [nick] (host only), coop_body_dump (any machine); see game_sv_freemp.cpp
-class CCC_CoopRecordHold : public IConsole_Command {
-public:
-	CCC_CoopRecordHold(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; bLowerCaseArgs = FALSE; }
-	virtual void Execute(LPCSTR args) { coop_record_hold_cmd(args); }
-	virtual void Save(IWriter* F) {}
-	virtual void Info(TInfo& I) { xr_strcpy(I, "COOP diagnostics (host only): remember the current save record of every player (or one nick) in memory"); }
-};
-class CCC_CoopRecordApply : public IConsole_Command {
-public:
-	CCC_CoopRecordApply(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; bLowerCaseArgs = FALSE; }
-	virtual void Execute(LPCSTR args) { coop_record_apply_cmd(args); }
-	virtual void Save(IWriter* F) {}
-	virtual void Info(TInfo& I) { xr_strcpy(I, "COOP diagnostics (host only): CHANGES a player: apply the held record; usage: coop_record_apply <nick|-> [items,money,pos,body,slot|all]"); }
-};
-class CCC_CoopRecordCompare : public IConsole_Command {
-public:
-	CCC_CoopRecordCompare(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; bLowerCaseArgs = FALSE; }
-	virtual void Execute(LPCSTR args) { coop_record_compare_cmd(args); }
-	virtual void Save(IWriter* F) {}
-	virtual void Info(TInfo& I) { xr_strcpy(I, "COOP diagnostics (host only): compare the held record with the current state of a player"); }
-};
-class CCC_CoopBodyDump : public IConsole_Command {
-public:
-	CCC_CoopBodyDump(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
-	virtual void Execute(LPCSTR args) { coop_body_dump_cmd(args); }
-	virtual void Save(IWriter* F) {}
-	virtual void Info(TInfo& I) { xr_strcpy(I, "COOP diagnostics: log the body values of the local actor of THIS machine"); }
 };
 // COOP: votel1: coop_vote_ok <slot> -- executed by the SERVER when the vote 'load a save' succeeded (game_sv_mp::UpdateVote); Lua counts 5 seconds down and loads the slot
 extern void coop_vote_ok_cmd(LPCSTR args);
@@ -2640,29 +2569,13 @@ public:
 	virtual void Save(IWriter* F) {}
 	virtual void Info(TInfo& I) { xr_strcpy(I, "COOP: the next coop server starts from savedgames\\coop\\<name>.scop (once); no name = a new game"); }
 };
-// COOP-DIAG TEMP rec3: coop_rec_store [list | clear | unlock <nick> | journal] (host only)
+// COOP: rec3 -- maintenance command coop_rec_store [list | clear | unlock <nick> | journal] (host only)
 class CCC_CoopRecStore : public IConsole_Command {
 public:
 	CCC_CoopRecStore(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; bLowerCaseArgs = FALSE; }
 	virtual void Execute(LPCSTR args) { coop_rec_store_cmd(args); }
 	virtual void Save(IWriter* F) {}
 	virtual void Info(TInfo& I) { xr_strcpy(I, "COOP diagnostics (host only): list | clear | unlock <nick> | journal  - the store of player records"); }
-};
-// COOP-DIAG TEMP rt1: coop_item_roundtrip <section> [nick] (host only): CHANGES the inventory, recreates one item from its own net record (see game_sv_freemp.cpp)
-class CCC_CoopItemRoundtrip : public IConsole_Command {
-public:
-	CCC_CoopItemRoundtrip(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; bLowerCaseArgs = FALSE; }
-	virtual void Execute(LPCSTR args) { coop_item_roundtrip_cmd(args); }
-	virtual void Save(IWriter* F) {}
-	virtual void Info(TInfo& I) { xr_strcpy(I, "COOP diagnostics (host only): recreate one item of a player from its own net record; usage: coop_item_roundtrip <section> [nick]"); }
-};
-// COOP-DIAG TEMP corpse1: coop_corpse_probe [nick|-] [section ...] | list  (host only): makes a DEAD player body with items (see game_sv_freemp.cpp)
-class CCC_CoopCorpseProbe : public IConsole_Command {
-public:
-	CCC_CoopCorpseProbe(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; bLowerCaseArgs = FALSE; }
-	virtual void Execute(LPCSTR args) { coop_corpse_probe_cmd(args); }
-	virtual void Save(IWriter* F) {}
-	virtual void Info(TInfo& I) { xr_strcpy(I, "COOP diagnostics (host only): coop_corpse_probe [nick|-] [section ...] makes a dead body with items 2 m in front of the player; 'list' shows the actors of this machine"); }
 };
 void CCC_RegisterCommands()
 {
@@ -2672,22 +2585,12 @@ void CCC_RegisterCommands()
         CMD1(CCC_CoopSpawnInv, "coop_spawn_inv"); // COOP: available in Release too
 	CMD1(CCC_CoopSeatNext, "coop_seat_next"); // COOP: seats5 (feature)
 	CMD1(CCC_CoopSeatPrev, "coop_seat_prev"); // COOP: seats5 (feature)
-	CMD1(CCC_CoopCarDump, "coop_car_dump"); // COOP-DIAG TEMP svcdiag2
-	CMD1(CCC_CoopSaveTest, "coop_save_test"); // COOP-DIAG TEMP save0
-	CMD1(CCC_CoopSavePlayers, "coop_save_players"); // COOP-DIAG TEMP save1a
-	CMD1(CCC_CoopItemRoundtrip, "coop_item_roundtrip"); // COOP-DIAG TEMP rt1
-	CMD1(CCC_CoopRecordTest, "coop_record_test"); // COOP-DIAG TEMP rec1
-	CMD1(CCC_CoopRecordHold, "coop_record_hold"); // COOP-DIAG TEMP rec2
-	CMD1(CCC_CoopRecordApply, "coop_record_apply"); // COOP-DIAG TEMP rec2
-	CMD1(CCC_CoopRecordCompare, "coop_record_compare"); // COOP-DIAG TEMP rec2
-	CMD1(CCC_CoopBodyDump, "coop_body_dump"); // COOP-DIAG TEMP rec2
 	CMD1(CCC_CoopSave, "coop_save"); // COOP: rec3 (feature)
 	CMD1(CCC_CoopVoteOk, "coop_vote_ok"); // COOP: votel1
 	CMD1(CCC_CoopReconArm, "coop_recon_arm"); // COOP: recon2
 	CMD1(CCC_CoopReconOff, "coop_recon_off"); // COOP: recon2
 	CMD1(CCC_CoopLoadSlot, "coop_load_slot"); // COOP: rec4b (feature)
-	CMD1(CCC_CoopRecStore, "coop_rec_store"); // COOP-DIAG TEMP rec3
-	CMD1(CCC_CoopCorpseProbe, "coop_corpse_probe"); // COOP-DIAG TEMP corpse1
+	CMD1(CCC_CoopRecStore, "coop_rec_store"); // COOP: rec3 (maintenance command)
 	CMD4(CCC_Integer, "coop_rec_period", &g_coop_rec_period, 0, 300); // COOP: rec3 -- seconds between rounds of player snapshots, 0 = off
 	CMD4(CCC_Integer, "coop_start_money", &g_coop_start_money, 0, 1000000); // COOP: rec4a -- money a newcomer (no record) gets once, 0 = none
 	CMD4(CCC_Integer, "coop_kit_always", &g_coop_kit_always, 0, 1); // COOP: rec4a -- 1 = start kit at every respawn (development), 0 = only for a player with no record

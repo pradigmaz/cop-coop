@@ -1235,331 +1235,6 @@ bool coop_alife_ghost_blocked(const CSE_ALifeDynamicObject* obj)
 	return true;
 }
 
-// COOP-DIAG TEMP save1a: console command coop_save_players (host only). READ ONLY.
-// Logs what the server holds for every connected player and the size of the net records the world save would write for each item.
-static void coop_save1a_dump(CSE_Abstract* e, u32 depth, u32& items, u32& spawn_bytes, u32& update_bytes, u32& in_alife, u32& bad, u32& printed)
-{
-    if (!e || depth > 6)
-        return;
-    ++items;
-
-    u32 sp = 0, up = 0;
-    bool ok = true;
-    bool dynamic = false;
-    CSE_ALifeDynamicObject* dyn = smart_cast<CSE_ALifeDynamicObject*>(e);
-    if (dyn)
-    {
-        dynamic = true;
-        auto pk = std::make_unique<NET_Packet>();
-        dyn->Spawn_Write(*pk, TRUE);
-        ok = !pk->write_failed();
-        sp = (u32)pk->B.count;
-        pk->w_begin(M_UPDATE);
-        dyn->UPDATE_Write(*pk);
-        ok = ok && !pk->write_failed();
-        up = (u32)pk->B.count;
-    }
-    spawn_bytes += sp;
-    update_bytes += up;
-    if (!ok)
-        ++bad;
-
-    CALifeSimulator* sim = ai().get_alife();
-    const bool reg = sim && sim->objects().object((ALife::_OBJECT_ID)e->ID, true) != nullptr;
-    if (reg)
-        ++in_alife;
-
-    string256 info;
-    info[0] = 0;
-    CSE_ALifeItemWeapon* wpn = smart_cast<CSE_ALifeItemWeapon*>(e);
-    CSE_ALifeItemAmmo* amm = smart_cast<CSE_ALifeItemAmmo*>(e);
-    CSE_ALifeInventoryItem* inv = smart_cast<CSE_ALifeInventoryItem*>(e);
-    if (wpn && inv)
-        xr_sprintf(info, "cond=%.3f ammo=%u/%u ammo_type=%u addons=0x%02x", inv->m_fCondition, (u32)wpn->a_elapsed, (u32)wpn->a_current, (u32)wpn->ammo_type, (u32)wpn->m_addon_flags.get());
-    else if (amm && inv)
-        xr_sprintf(info, "cond=%.3f rounds=%u box=%u", inv->m_fCondition, (u32)amm->a_elapsed, (u32)amm->m_boxSize);
-    else if (inv)
-        xr_sprintf(info, "cond=%.3f", inv->m_fCondition);
-
-    if (printed < 160)
-    {
-        ++printed;
-        Msg("* [coop-save1a]   depth=%u id=%u section=%s parent=%u alife=%d dyn=%d spawn=%u upd=%u ok=%d children=%u %s", depth, (u32)e->ID, e->s_name.c_str(), (u32)e->ID_Parent, reg ? 1 : 0, dynamic ? 1 : 0, sp, up, ok ? 1 : 0, (u32)e->children.size(), info);
-    }
-
-    for (u32 i = 0; i < e->children.size(); ++i)
-        coop_save1a_dump(Level().Server->ID_to_entity(e->children[i]), depth + 1, items, spawn_bytes, update_bytes, in_alife, bad, printed);
-}
-
-// COOP-DIAG TEMP save1b: what the host's GAME OBJECT of a remote player knows (body state, where each item sits). READ ONLY.
-static void coop_save1b_extra(CSE_Abstract* own)
-{
-    CSE_ALifeTraderAbstract* tr = smart_cast<CSE_ALifeTraderAbstract*>(own);
-    const int server_money = tr ? (int)tr->m_dwMoney : -1;
-    CObject* obj = Level().Objects.net_Find(own->ID);
-    CActor* a = obj ? smart_cast<CActor*>(obj) : nullptr;
-    if (!a)
-    {
-        Msg("* [coop-save1b] entity id=%u: the host has NO game object of this player, server_money=%d", (u32)own->ID, server_money);
-        return;
-    }
-    CActorCondition& c = a->conditions();
-    Msg("* [coop-save1b] entity id=%u body: health=%.3f power=%.3f radiation=%.3f psy=%.3f sleepiness=%.3f satiety=%.3f thirst=%.3f bleeding=%.3f money=%u server_money=%d active_slot=%u",
-        (u32)own->ID, c.GetHealth(), c.GetPower(), c.GetRadiation(), c.GetPsy(), c.GetSleepiness(), c.GetSatiety(), c.GetThirst(), c.BleedingSpeed(), (u32)a->get_money(), server_money, (u32)a->inventory().GetActiveSlot());
-
-    u32 per_place[4] = { 0, 0, 0, 0 };
-    u32 no_object = 0;
-    for (u32 i = 0; i < own->children.size(); ++i)
-    {
-        const u16 cid = own->children[i];
-        CObject* o = Level().Objects.net_Find(cid);
-        CInventoryItem* ii = o ? smart_cast<CInventoryItem*>(o) : nullptr;
-        if (!ii)
-        {
-            ++no_object;
-            continue;
-        }
-        const u32 place = (u32)ii->CurrPlace();
-        if (place < 4)
-            ++per_place[place];
-        CWeapon* w = smart_cast<CWeapon*>(o);
-        if (place == eItemPlaceRuck && !w)
-            continue;
-        CSE_Abstract* se = Level().Server->ID_to_entity(cid);
-        string128 wi;
-        wi[0] = 0;
-        CSE_ALifeItemWeapon* sw = smart_cast<CSE_ALifeItemWeapon*>(se);
-        if (w) xr_sprintf(wi, " ammo_obj=%d chamber_obj=%d chamber_server=%d", w->GetAmmoElapsed(), w->GetAmmoChamberElapsed(), sw ? (int)sw->a_chamber_elapsed : -1);
-        Msg("* [coop-save1b]   item id=%u section=%s place=%u slot=%u base_slot=%u obj_cond=%.3f%s", (u32)cid, se ? se->s_name.c_str() : "?", place, (u32)ii->CurrSlot(), (u32)ii->BaseSlot(), ii->GetCondition(), wi);
-    }
-    Msg("* [coop-save1b] entity id=%u items by place: undefined=%u slot=%u belt=%u backpack=%u, without a game object on the host=%u", (u32)own->ID, per_place[0], per_place[1], per_place[2], per_place[3], no_object);
-}
-
-void coop_save_players_cmd(LPCSTR args)
-{
-    if (!Level().Server)
-    {
-        Msg("! [coop-save1a] only the host can run this");
-        return;
-    }
-
-    struct coop_save1a_scan
-    {
-        u32 players;
-        u32 all_items, all_bytes;
-        void operator()(IClient* client)
-        {
-            xrClientData* cl = static_cast<xrClientData*>(client);
-            if (!cl)
-                return;
-            game_PlayerState* ps = cl->ps;
-            CSE_Abstract* own = cl->owner;
-            ++players;
-            if (!own)
-            {
-                Msg("* [coop-save1a] player #%u nick=%s has no server entity yet", players, ps ? ps->getName() : "?");
-                return;
-            }
-            CSE_ALifeCreatureActor* act = smart_cast<CSE_ALifeCreatureActor*>(own);
-            Msg("* [coop-save1a] player #%u nick=%s game_id=%u money=%d very_dead=%d | entity id=%u section=%s pos=(%.1f %.1f %.1f) health=%.3f radiation=%.3f alive=%d children=%u",
-                players, ps ? ps->getName() : "?", ps ? (u32)ps->GameID : 0u, ps ? (int)ps->money_for_round : 0,
-                (ps && ps->testFlag(GAME_PLAYER_FLAG_VERY_VERY_DEAD)) ? 1 : 0,
-                (u32)own->ID, own->s_name.c_str(), own->o_Position.x, own->o_Position.y, own->o_Position.z,
-                act ? act->get_health() : -1.f, act ? act->fRadiation : -1.f, (act && act->g_Alive()) ? 1 : 0, (u32)own->children.size());
-
-            u32 items = 0, sp = 0, up = 0, in_alife = 0, bad = 0, printed = 0;
-            for (u32 i = 0; i < own->children.size(); ++i)
-                coop_save1a_dump(Level().Server->ID_to_entity(own->children[i]), 1, items, sp, up, in_alife, bad, printed);
-            Msg("* [coop-save1a] player #%u nick=%s TOTAL: items=%u in_alife_registry=%u spawn_bytes=%u update_bytes=%u net_record_errors=%u",
-                players, ps ? ps->getName() : "?", items, in_alife, sp, up, bad);
-            coop_save1b_extra(own); // COOP-DIAG TEMP save1b
-            all_items += items;
-            all_bytes += sp + up;
-        }
-    } coop_scan = { 0, 0, 0 };
-    Level().Server->ForEachClientDo(coop_scan);
-    Msg("* [coop-save1a] done: players=%u items=%u net_record_bytes=%u", coop_scan.players, coop_scan.all_items, coop_scan.all_bytes);
-}
-
-// COOP-DIAG TEMP rt1: console command coop_item_roundtrip <section> [nick] (host only). CHANGES the inventory of the chosen player (host by default).
-// Recreates the first item of that section from its own net record (client_data := net_Save like CLevel::ClientSave, Spawn_Write, destroy, spawn a copy with the same parent).
-// Then run coop_save_players and compare place/slot/ammo/chamber/condition with the BEFORE line.
-static void coop_rt1_describe(const char* tag, u16 id)
-{
-    CSE_Abstract* se = Level().Server->ID_to_entity(id);
-    if (!se)
-    {
-        Msg("* [coop-rt1] %s id=%u: no server entity", tag, (u32)id);
-        return;
-    }
-    CObject* o = Level().Objects.net_Find(id);
-    CInventoryItem* ii = o ? smart_cast<CInventoryItem*>(o) : nullptr;
-    CWeapon* w = o ? smart_cast<CWeapon*>(o) : nullptr;
-    CSE_ALifeItemWeapon* sw = smart_cast<CSE_ALifeItemWeapon*>(se);
-    CSE_ALifeInventoryItem* si = smart_cast<CSE_ALifeInventoryItem*>(se);
-    string256 wi;
-    wi[0] = 0;
-    if (w)
-        xr_sprintf(wi, " | ammo_obj=%d chamber_obj=%d | server a_elapsed=%d chamber=%d", w->GetAmmoElapsed(), w->GetAmmoChamberElapsed(), sw ? (int)sw->a_elapsed : -1, sw ? (int)sw->a_chamber_elapsed : -1);
-    Msg("* [coop-rt1] %s id=%u section=%s parent=%u client_data=%u bytes | game object: %s place=%d slot=%d base_slot=%d cond=%.3f | server cond=%.3f%s",
-        tag, (u32)id, se->s_name.c_str(), (u32)se->ID_Parent, (u32)se->client_data.size(), o ? "yes" : "NO",
-        ii ? (int)ii->CurrPlace() : -1, ii ? (int)ii->CurrSlot() : -1, ii ? (int)ii->BaseSlot() : -1, ii ? ii->GetCondition() : -1.f, si ? si->m_fCondition : -1.f, wi);
-}
-
-void coop_item_roundtrip_cmd(LPCSTR args)
-{
-    if (!Level().Server)
-    {
-        Msg("! [coop-rt1] only the host can run this");
-        return;
-    }
-    string64 sec;
-    string64 nick;
-    sec[0] = 0;
-    nick[0] = 0;
-    if (!args || sscanf(args, "%63s %63s", sec, nick) < 1 || !sec[0])
-    {
-        Msg("! [coop-rt1] usage: coop_item_roundtrip <section> [nick]   (no nick = the host)");
-        return;
-    }
-    IClient* sc = Level().Server->GetServerClient();
-    if (!sc || !sc->flags.bLocal)
-    {
-        Msg("! [coop-rt1] no local server client, nothing changed");
-        return;
-    }
-
-    struct coop_rt1_pick
-    {
-        const char* nick;
-        ClientID host;
-        xrClientData* found;
-        void operator()(IClient* client)
-        {
-            xrClientData* cl = static_cast<xrClientData*>(client);
-            if (!cl || !cl->ps || !cl->owner || found)
-                return;
-            if (nick[0] ? (0 == _stricmp(cl->ps->getName(), nick)) : (cl->ID == host)) // COOP-DIAG TEMP rt1: case-insensitive
-                found = cl;
-        }
-    } pick = { nick, sc->ID, nullptr };
-    Level().Server->ForEachClientDo(pick);
-    xrClientData* cl = pick.found;
-    if (!cl)
-    {
-        Msg("! [coop-rt1] player not found (or has no entity yet), nothing changed");
-        return;
-    }
-
-    CSE_Abstract* own = cl->owner;
-    CSE_Abstract* e = nullptr;
-    for (u32 i = 0; i < own->children.size() && !e; ++i)
-    {
-        CSE_Abstract* c = Level().Server->ID_to_entity(own->children[i]);
-        if (c && 0 == xr_strcmp(c->s_name.c_str(), sec))
-            e = c;
-    }
-    if (!e)
-    {
-        Msg("! [coop-rt1] player %s has no item with section '%s', nothing changed", cl->ps->getName(), sec);
-        return;
-    }
-    if (!e->owner)
-    {
-        Msg("! [coop-rt1] the item has no owner client on the server, nothing changed");
-        return;
-    }
-    const u16 old_id = e->ID;
-    const u16 parent_id = own->ID;
-    CObject* o = Level().Objects.net_Find(old_id);
-    CGameObject* go = o ? o->cast_game_object() : nullptr;
-    if (!go)
-    {
-        Msg("! [coop-rt1] the host has no game object for item %u, nothing changed", (u32)old_id);
-        return;
-    }
-    Msg("* [coop-rt1] player %s (entity %u): round trip of item %u section=%s", cl->ps->getName(), (u32)parent_id, (u32)old_id, sec);
-    coop_rt1_describe("BEFORE", old_id);
-
-    // 1) client_data := net_Save of the game object (same layout as CLevel::ClientSave, then the server's own Process_save reads it)
-    {
-        NET_Packet P;
-        P.w_begin(M_SAVE_PACKET);
-        u32 chunk = 0;
-        P.w_u16(old_id);
-        P.w_chunk_open16(chunk);
-        go->net_Save(P);
-        P.w_chunk_close16(chunk);
-        if (P.write_failed())
-        {
-            Msg("! [coop-rt1] net_Save packet does not fit, nothing changed");
-            return;
-        }
-        u16 skip_header;
-        P.r_begin(skip_header);
-        Level().Server->Process_save(P, sc->ID);
-    }
-    Msg("* [coop-rt1] client_data of the server entity is now %u bytes", (u32)e->client_data.size());
-
-    // 2) the record
-    auto rec = std::make_unique<NET_Packet>();
-    e->Spawn_Write(*rec, TRUE);
-    if (rec->write_failed())
-    {
-        Msg("! [coop-rt1] Spawn_Write failed, nothing changed");
-        return;
-    }
-    Msg("* [coop-rt1] record is %u bytes, destroying the original", (u32)rec->B.count);
-
-    // COOP-DIAG TEMP rt1: Spawn_Write has no chamber (only UPDATE_Write has it), so a copy would lose the chamber round (net_Spawn refills the chamber from the magazine)
-    int rt_mag = 0, rt_chamber = 0;
-    if (CWeapon* rt_w = smart_cast<CWeapon*>(o))
-    {
-        rt_mag = rt_w->GetAmmoElapsed();
-        rt_chamber = rt_w->GetAmmoChamberElapsed();
-    }
-
-    // 3) destroy the original the normal server way (reject + destroy broadcast), sender = the owner client of the entity
-    {
-        NET_Packet P;
-        P.w_begin(M_EVENT);
-        P.w_u32(Device.dwTimeGlobal - 2 * NET_Latency);
-        P.w_u16(GE_DESTROY);
-        P.w_u16(old_id);
-        Level().Server->Process_event_destroy(P, e->owner->ID, 0, old_id, nullptr);
-    }
-    e = nullptr; // freed by the destroy
-
-    // 4) a copy from the record, same parent (like SpawnItemToActor: spawn_begin / spawn_end)
-    u16 skip;
-    rec->r_begin(skip);
-    string64 nm;
-    rec->r_stringZ(nm);
-    CSE_Abstract* e2 = Level().Server->game->spawn_begin(nm);
-    e2->Spawn_Read(*rec);
-    e2->ID = 0xffff;
-    e2->ID_Parent = parent_id;
-    e2->ID_Phantom = 0xffff;
-    e2->RespawnTime = 0;
-    e2->s_RP = 0xFE;
-    e2->s_flags.assign(M_SPAWN_OBJECT_LOCAL);
-    if (rt_chamber > 0)
-    {
-        if (CSE_ALifeItemWeapon* rt_sw = smart_cast<CSE_ALifeItemWeapon*>(e2))
-        {
-            rt_sw->a_elapsed = (u16)(rt_mag + rt_chamber);
-            Msg("* [coop-rt1] weapon: a_elapsed set to %d (magazine %d + chamber %d), the record has no chamber", rt_mag + rt_chamber, rt_mag, rt_chamber);
-        }
-    }
-    CSE_Abstract* n = Level().Server->game->spawn_end(e2, sc->ID);
-    if (!n)
-    {
-        Msg("! [coop-rt1] spawn from the record FAILED, the item %u is LOST", (u32)old_id);
-        return;
-    }
-    Msg("* [coop-rt1] recreated: new id=%u parent=%u client_data=%u bytes. Wait 2-3 s, then run coop_save_players and compare with the BEFORE line", (u32)n->ID, (u32)n->ID_Parent, (u32)n->client_data.size());
-}
-
 // COOP: rec1 -- PLAYER RECORD. One connected player (body, money, position, every inventory item as its own server spawn record) as a byte string.
 // It is meant to travel inside the save file (*.scop_data) next to the world save, one record per player nick (design: PENDING 18-20).
 // Layout v1 (little endian): u32 magic "CPR1", u16 version, u16 flags, stringZ nick, s32 money, 3 x float position, float yaw, 8 x float body
@@ -1889,95 +1564,6 @@ namespace coop_prec
         return true;
     }
 
-    // creates the entity from the blob (spawn_begin + Spawn_Read, NO spawn_end, so nothing is registered or sent), writes it again, compares the bytes
-    static bool rewrite_identical(const item_view& it, string256& info)
-    {
-        auto in = std::make_unique<NET_Packet>();
-        CopyMemory(in->B.data, it.blob, it.size);
-        in->B.count = it.size;
-        u16 skip;
-        in->r_begin(skip);
-        string64 nm;
-        in->r_stringZ(nm);
-        CSE_Abstract* ne = Level().Server->game->spawn_begin(nm);
-        ne->Spawn_Read(*in);
-        auto again = std::make_unique<NET_Packet>();
-        ne->Spawn_Write(*again, TRUE);
-        const bool failed = again->write_failed();
-        const u32 got = again->B.count;
-        u32 first = 0;
-        bool same = !failed && got == it.size;
-        if (same)
-        {
-            for (; first < got; ++first)
-                if (again->B.data[first] != it.blob[first]) { same = false; break; }
-        }
-        else
-        {
-            first = got < (u32)it.size ? got : (u32)it.size;
-        }
-        xr_sprintf(info, "section=%s blob=%u rewritten=%u first_difference_at=%u write_failed=%d", nm, (u32)it.size, got, first, failed ? 1 : 0);
-        F_entity_Destroy(ne);
-        return same;
-    }
-
-    static void test_one(xrClientData* cl)
-    {
-        const char* nick = cl->ps->getName();
-        CTimer t;
-        t.Start();
-        xr_vector<u8> rec;
-        stats st;
-        if (!build(cl, rec, st, true))
-        {
-            Msg("! [coop-rec1] player %s: could not build the record", nick);
-            return;
-        }
-        const float ms_build = t.GetElapsed_sec() * 1000.f;
-        Msg("* [coop-rec1] player %s: record %u bytes, items=%u (weapons=%u), items_inside_items=%u, items_without_game_object=%u, record_errors=%u, built in %.1f ms",
-            nick, st.bytes, st.items, st.weapons, st.nested, st.no_object, st.bad, ms_build);
-
-        view v;
-        xr_vector<item_view> items;
-        const char* err = nullptr;
-        if (!parse(rec.data(), rec.size(), v, items, err))
-        {
-            Msg("! [coop-rec1] player %s: PARSE FAILED: %s", nick, err ? err : "?");
-            return;
-        }
-        const bool header_ok = 0 == xr_strcmp(v.nick, nick) && v.money == (s32)cl->ps->money_for_round && items.size() == st.items;
-        u32 per_place[5] = { 0, 0, 0, 0, 0 };
-        u32 same = 0, differ = 0, shown = 0;
-        for (size_t i = 0; i < items.size(); ++i)
-        {
-            const item_view& it = items[i];
-            ++per_place[it.place < 4 ? it.place : 4];
-            string256 info;
-            if (rewrite_identical(it, info))
-                ++same;
-            else
-            {
-                ++differ;
-                if (shown++ < 8)
-                    Msg("! [coop-rec1]   item #%u source id=%u differs: %s", (u32)i, (u32)it.src_id, info);
-            }
-        }
-        Msg("* [coop-rec1] player %s: parse OK, version=%u flags=0x%04x header_check=%s | items rewritten byte-identical=%u differing=%u",
-            nick, (u32)v.version, (u32)v.flags, header_ok ? "ok" : "MISMATCH", same, differ);
-        Msg("* [coop-rec1] player %s: places in the record: undefined=%u slot=%u belt=%u backpack=%u unknown=%u | active_slot=%u money=%d pos=(%.1f %.1f %.1f) yaw=%.2f",
-            nick, per_place[0], per_place[1], per_place[2], per_place[3], per_place[4], (u32)v.active_slot, (int)v.money, v.pos[0], v.pos[1], v.pos[2], v.yaw);
-        Msg("* [coop-rec1] player %s: body: health=%.3f power=%.3f radiation=%.3f psy=%.3f sleepiness=%.3f satiety=%.3f thirst=%.3f bleeding=%.3f",
-            nick, v.body[0], v.body[1], v.body[2], v.body[3], v.body[4], v.body[5], v.body[6], v.body[7]);
-
-        // a damaged copy must be refused
-        xr_vector<u8> broken = rec;
-        broken[broken.size() / 2] ^= 0x5A;
-        view v2;
-        xr_vector<item_view> items2;
-        const char* err2 = nullptr;
-        const bool refused = !parse(broken.data(), broken.size(), v2, items2, err2);
-        Msg("* [coop-rec1] player %s: damaged copy refused=%d (%s)", nick, refused ? 1 : 0, err2 ? err2 : "accepted!");
-    }
     // ---- COOP: rec2 -- APPLY a record to a connected player (host only) ------------------------------------------------------------------
     // All checks run BEFORE anything is destroyed: a refused record changes nothing. Items are replaced as a whole (what is not in the record is removed).
     struct held_rec
@@ -2004,20 +1590,6 @@ namespace coop_prec
     }
 
     enum { AP_ITEMS = 1, AP_MONEY = 2, AP_POS = 4, AP_BODY = 8, AP_SLOT = 16, AP_ALL = 31 };
-
-    static u32 parse_parts(const char* s)
-    {
-        if (!s || !s[0])
-            return AP_ALL;
-        u32 m = 0;
-        if (strstr(s, "all")) m |= AP_ALL;
-        if (strstr(s, "items")) m |= AP_ITEMS;
-        if (strstr(s, "money")) m |= AP_MONEY;
-        if (strstr(s, "pos")) m |= AP_POS;
-        if (strstr(s, "body")) m |= AP_BODY;
-        if (strstr(s, "slot")) m |= AP_SLOT;
-        return m;
-    }
 
     struct finder
     {
@@ -2305,120 +1877,6 @@ namespace coop_prec
         return true;
     }
 
-    struct secname
-    {
-        string64 s;
-    };
-
-    // COOP-DIAG TEMP rec2: the held record against the player's CURRENT state: item by item (section, place, slot, weapon rounds), money, position, body, slot
-    static void compare_one(xrClientData* cl)
-    {
-        const char* nick = cl->ps->getName();
-        held_rec* h = held_find(nick);
-        if (!h)
-        {
-            Msg("! [coop-rec2] compare %s: nothing is held for this nick (run coop_record_hold first)", nick);
-            return;
-        }
-        xr_vector<u8> cur;
-        stats st;
-        if (!build(cl, cur, st, false))
-        {
-            Msg("! [coop-rec2] compare %s: could not build the current record", nick);
-            return;
-        }
-        view hv, cv;
-        xr_vector<item_view> hi, ci;
-        const char* e1 = nullptr;
-        const char* e2 = nullptr;
-        const bool ok1 = parse(h->data.data(), h->data.size(), hv, hi, e1);
-        const bool ok2 = parse(cur.data(), cur.size(), cv, ci, e2);
-        if (!ok1 || !ok2)
-        {
-            Msg("! [coop-rec2] compare %s: parse failed (held: %s, now: %s)", nick, ok1 ? "ok" : (e1 ? e1 : "?"), ok2 ? "ok" : (e2 ? e2 : "?"));
-            return;
-        }
-        xr_vector<secname> hs(hi.size()), cs(ci.size());
-        for (size_t k = 0; k < hi.size(); ++k)
-            if (!blob_section(hi[k], hs[k].s))
-                xr_strcpy(hs[k].s, "?");
-        for (size_t k = 0; k < ci.size(); ++k)
-            if (!blob_section(ci[k], cs[k].s))
-                xr_strcpy(cs[k].s, "?");
-        xr_vector<u8> used(ci.size(), 0), done(hi.size(), 0);
-        u32 exact = 0, differs = 0, missing = 0, extra = 0, shown = 0;
-        for (size_t k = 0; k < hi.size(); ++k)
-        {
-            for (size_t j = 0; j < ci.size(); ++j)
-            {
-                if (used[j] || 0 != xr_strcmp(hs[k].s, cs[j].s))
-                    continue;
-                if (hi[k].place != ci[j].place || hi[k].slot != ci[j].slot || hi[k].mag != ci[j].mag || hi[k].chamber != ci[j].chamber)
-                    continue;
-                used[j] = 1;
-                done[k] = 1;
-                ++exact;
-                break;
-            }
-        }
-        for (size_t k = 0; k < hi.size(); ++k)
-        {
-            if (done[k])
-                continue;
-            size_t found = ci.size();
-            for (size_t j = 0; j < ci.size(); ++j)
-            {
-                if (!used[j] && 0 == xr_strcmp(hs[k].s, cs[j].s))
-                {
-                    found = j;
-                    break;
-                }
-            }
-            if (found == ci.size())
-            {
-                ++missing;
-                if (shown++ < 10)
-                    Msg("! [coop-rec2]   missing now: %s (held place=%u slot=%u)", hs[k].s, (u32)hi[k].place, (u32)hi[k].slot);
-            }
-            else
-            {
-                used[found] = 1;
-                ++differs;
-                if (shown++ < 10)
-                    Msg("! [coop-rec2]   differs: %s held place=%u slot=%u rounds=%u+%u | now place=%u slot=%u rounds=%u+%u", hs[k].s,
-                        (u32)hi[k].place, (u32)hi[k].slot, (u32)hi[k].mag, (u32)hi[k].chamber,
-                        (u32)ci[found].place, (u32)ci[found].slot, (u32)ci[found].mag, (u32)ci[found].chamber);
-            }
-        }
-        for (size_t j = 0; j < ci.size(); ++j)
-        {
-            if (used[j])
-                continue;
-            ++extra;
-            if (shown++ < 10)
-                Msg("! [coop-rec2]   extra now (not in the held record): %s place=%u slot=%u", cs[j].s, (u32)ci[j].place, (u32)ci[j].slot);
-        }
-        const float dx = hv.pos[0] - cv.pos[0], dy = hv.pos[1] - cv.pos[1], dz = hv.pos[2] - cv.pos[2];
-        float worst = 0.f;
-        int worst_i = 0;
-        for (int i = 0; i < 7; ++i)
-        {
-            const float df = fabsf(hv.body[i] - cv.body[i]);
-            if (df > worst)
-            {
-                worst = df;
-                worst_i = i;
-            }
-        }
-        static const char* const body_names[7] = { "health", "power", "radiation", "psy", "sleepiness", "satiety", "thirst" };
-        const bool items_ok = exact == (u32)hi.size() && !differs && !missing && !extra;
-        Msg("* [coop-rec2] compare %s: items held=%u now=%u exact=%u state_differs=%u missing=%u extra=%u => ITEMS %s",
-            nick, (u32)hi.size(), (u32)ci.size(), exact, differs, missing, extra, items_ok ? "PASS" : "DIFF");
-        Msg("* [coop-rec2] compare %s: money held=%d now=%d | active_slot held=%u now=%u | distance %.2f m | body: biggest difference %.3f (%s) held/now=%.3f/%.3f",
-            nick, (int)hv.money, (int)cv.money, (u32)hv.active_slot, (u32)cv.active_slot, sqrtf(dx * dx + dy * dy + dz * dz),
-            worst, body_names[worst_i], hv.body[worst_i], cv.body[worst_i]);
-    }
-
     // ---- COOP: rec3 -- the STORE of player records, snapshots and the crash-safe journal file ----------------------------------------------
     // held() is the store (nick -> record), it lives as long as the process. coop_rec_tick (game thread, called by game_sv_freemp::Update) refreshes the record
     // of ONE online player per step (round robin), so the cost of a step does not grow with the number of players; every real save refreshes all of them
@@ -2657,28 +2115,14 @@ namespace coop_prec
         }
     }
 
-    // COOP-DIAG TEMP rec3: timing of the snapshot passes (the first ones, every slow one and every big inventory)
-    static void report(const snap_scan& s, CTimer& tm, const char* what)
-    {
-        static u32 s_passes = 0;
-        ++s_passes;
-        const float ms = tm.GetElapsed_sec() * 1000.f;
-        if (s_passes <= 6 || ms > 5.f || s.failed || s.items >= 100)
-            Msg("* [coop-rec3] %s pass #%u: online=%u updated=%u new=%u locked=%u not_ready=%u failed=%u items=%u time=%.3f ms",
-                what, s_passes, (u32)s.online.size(), s.updated, s.created, s.kept_locked, s.not_ready, s.failed, s.items, ms);
-    }
-
     // every online player (a real save). Returns the number of records refreshed.
     static u32 snapshot_all(bool refresh)
     {
         if (!coop_host())
             return 0;
-        CTimer tm;
-        tm.Start();
         snap_scan s(-1, refresh);
         Level().Server->ForEachClientDo(s);
         lock_offline(s);
-        report(s, tm, "full");
         journal_maybe(true);
         return s.updated;
     }
@@ -2686,8 +2130,6 @@ namespace coop_prec
     // ONE online player (round robin). Returns the number of online players.
     static u32 snapshot_step(u32 cursor) // COOP: rec4a -- the caller (coop_rec_tick) keeps the cursor: one player per call
     {
-        CTimer tm;
-        tm.Start();
         snap_scan who(-2, false);
         Level().Server->ForEachClientDo(who);
         lock_offline(who);
@@ -2698,7 +2140,6 @@ namespace coop_prec
             return n; // the number of players dropped since the last step: this round is over
         snap_scan s((int)cursor, true);
         Level().Server->ForEachClientDo(s);
-        report(s, tm, "step");
         if (s.updated || s.created)
             journal_maybe(false);
         return n;
@@ -2903,7 +2344,7 @@ namespace coop_prec
             }
         }
     }
-    // ---- COOP-DIAG TEMP corpse1 -- PROBE of the player corpse that is kept in the saved world (Nikita 2026-12-11, variant "V") ----------------------------------------
+    // ---- COOP: corpse1 -- (the probe commands are removed; the job queue below is used by corpse2) PROBE of the player corpse that is kept in the saved world (Nikita 2026-12-11, variant "V") ----------------------------------------
     // A corpse of a player is an ordinary server entity (mp_actor, health <= 0, owner = the server client) with the items as children; the engine already sends such a body to a
     // late joiner. The probe makes one by hand WITHOUT the A-Life registry (a registered CSE_ALifeCreatureActor can become THE hero of A-Life, see CALifeGraphRegistry::update).
     struct cp_job
@@ -2963,35 +2404,8 @@ namespace coop_prec
                 continue;
             }
             cp_describe("probe: 3 s later", a, e.expect);
-            for (u32 k = 0; k < a->inventory().m_all.size(); ++k) // COOP-DIAG TEMP corpse1: which items does the body hold on the host
-            {
-                CInventoryItem* it = a->inventory().m_all[k];
-                if (it)
-                    Msg("* [coop-corpse]   item %u: id=%u sect=%s", k, (u32)it->object().ID(), it->object().cNameSect().c_str());
-            }
             j.erase(j.begin() + i);
         }
-    }
-
-    static void cp_list()
-    {
-        IClient* sc = Level().Server ? Level().Server->GetServerClient() : nullptr;
-        u32 n = 0;
-        for (u32 i = 0, c = Level().Objects.o_count(); i < c; ++i)
-        {
-            CActor* a = smart_cast<CActor*>(Level().Objects.o_get_by_iterator(i));
-            if (!a)
-                continue;
-            CSE_Abstract* e = Level().Server ? Level().Server->ID_to_entity(a->ID()) : nullptr;
-            const char* own = "?";
-            if (e && e->owner)
-                own = (sc && (IClient*)e->owner == sc) ? "server" : (e->owner->ps ? e->owner->ps->getName() : "client");
-            const Fvector& p = a->Position();
-            Msg("* [coop-corpse] list: id=%u name=%s mp=%d alive=%d owner=%s children=%u items=%u pos=(%.1f %.1f %.1f) allow_remove=%d", (u32)a->ID(), a->cName().c_str(),
-                smart_cast<CActorMP*>(a) ? 1 : 0, a->g_Alive() ? 1 : 0, own, e ? (u32)e->children.size() : 0u, (u32)a->inventory().m_all.size(), p.x, p.y, p.z, a->m_bAllowDeathRemove ? 1 : 0);
-            ++n;
-        }
-        Msg("* [coop-corpse] list: %u actor object(s) on this machine", n);
     }
 
     // ---- COOP: corpse2 -- the corpses of the players are kept in the saved world (Nikita 2026-12-11, variant "V", the safe way) ------------------------------------
@@ -3969,174 +3383,6 @@ namespace coop_prec
     }
 } // namespace coop_prec
 
-// COOP-DIAG TEMP rec1: console command coop_record_test [nick] (host only). Builds the record of every connected player (or of one nick) in memory,
-// parses it back and compares item by item. Visible changes: none (it refreshes client_data of the items, as every world save does).
-void coop_record_test_cmd(LPCSTR args)
-{
-    if (!Level().Server)
-    {
-        Msg("! [coop-rec1] only the host can run this");
-        return;
-    }
-    string64 nick;
-    nick[0] = 0;
-    if (args)
-        sscanf(args, "%63s", nick);
-    struct coop_rec1_scan
-    {
-        const char* nick;
-        u32 players;
-        void operator()(IClient* client)
-        {
-            xrClientData* cl = static_cast<xrClientData*>(client);
-            if (!cl || !cl->ps || !cl->owner)
-                return;
-            if (nick[0] && 0 != _stricmp(cl->ps->getName(), nick))
-                return;
-            ++players;
-            coop_prec::test_one(cl);
-        }
-    } scan = { nick, 0 };
-    Level().Server->ForEachClientDo(scan);
-    Msg("* [coop-rec1] done: players=%u", scan.players);
-}
-
-// COOP-DIAG TEMP rec2: coop_record_hold [nick] (host only): remembers the current record of every player (or of one nick) in memory. Changes nothing in the game.
-void coop_record_hold_cmd(LPCSTR args)
-{
-    if (!Level().Server)
-    {
-        Msg("! [coop-rec2] only the host can run this");
-        return;
-    }
-    string64 nick;
-    nick[0] = 0;
-    if (args)
-        sscanf(args, "%63s", nick);
-    struct coop_rec2_hold
-    {
-        const char* nick;
-        u32 players;
-        void operator()(IClient* client)
-        {
-            xrClientData* cl = static_cast<xrClientData*>(client);
-            if (!cl || !cl->ps || !cl->owner)
-                return;
-            if (nick[0] && 0 != _stricmp(cl->ps->getName(), nick))
-                return;
-            xr_vector<u8> rec;
-            coop_prec::stats st;
-            if (!coop_prec::build(cl, rec, st, true))
-            {
-                Msg("! [coop-rec2] player %s: could not build the record", cl->ps->getName());
-                return;
-            }
-            coop_prec::held_rec* h = coop_prec::held_find(cl->ps->getName());
-            if (!h)
-            {
-                coop_prec::held_rec nh;
-                xr_strcpy(nh.nick, cl->ps->getName());
-                coop_prec::held().push_back(nh);
-                h = coop_prec::held_find(cl->ps->getName());
-            }
-            h->data = rec;
-            ++players;
-            Msg("* [coop-rec2] held the record of %s: %u bytes, %u items", cl->ps->getName(), st.bytes, st.items);
-        }
-    } scan = { nick, 0 };
-    Level().Server->ForEachClientDo(scan);
-    Msg("* [coop-rec2] hold done: players=%u", scan.players);
-}
-
-// COOP-DIAG TEMP rec2: coop_record_apply <nick|-> [items,money,pos,body,slot|all] (host only). CHANGES the player: replaces his items, money, position, body from the HELD record.
-// nick "-" = the host player. Without parts = all.
-void coop_record_apply_cmd(LPCSTR args)
-{
-    if (!Level().Server)
-    {
-        Msg("! [coop-rec2] only the host can run this");
-        return;
-    }
-    string64 nick, parts;
-    nick[0] = 0;
-    parts[0] = 0;
-    if (!args || sscanf(args, "%63s %63s", nick, parts) < 1 || !nick[0])
-    {
-        Msg("! [coop-rec2] usage: coop_record_apply <nick|-> [items,money,pos,body,slot|all]   (- = the host player; the record must be held first)");
-        return;
-    }
-    xrClientData* cl = coop_prec::find_player(0 == xr_strcmp(nick, "-") ? "" : nick);
-    if (!cl)
-    {
-        Msg("! [coop-rec2] player not found (or has no entity yet). Nothing changed.");
-        return;
-    }
-    coop_prec::held_rec* h = coop_prec::held_find(cl->ps->getName());
-    if (!h)
-    {
-        Msg("! [coop-rec2] nothing is held for %s (run coop_record_hold first). Nothing changed.", cl->ps->getName());
-        return;
-    }
-    const u32 m = coop_prec::parse_parts(parts);
-    if (!m)
-    {
-        Msg("! [coop-rec2] unknown part list '%s' (use items,money,pos,body,slot or all). Nothing changed.", parts);
-        return;
-    }
-    if (coop_prec::apply_record(cl, h->data.data(), h->data.size(), m)) // COOP: rec3 -- an applied record is the player's own again: unlock it
-    {
-        h->locked = false;
-        h->client_id = cl->ID.value();
-    }
-}
-
-// COOP-DIAG TEMP rec2: coop_record_compare [nick] (host only): the held record against the player's current state. Changes nothing.
-void coop_record_compare_cmd(LPCSTR args)
-{
-    if (!Level().Server)
-    {
-        Msg("! [coop-rec2] only the host can run this");
-        return;
-    }
-    string64 nick;
-    nick[0] = 0;
-    if (args)
-        sscanf(args, "%63s", nick);
-    struct coop_rec2_cmp
-    {
-        const char* nick;
-        u32 players;
-        void operator()(IClient* client)
-        {
-            xrClientData* cl = static_cast<xrClientData*>(client);
-            if (!cl || !cl->ps || !cl->owner)
-                return;
-            if (nick[0] && 0 != _stricmp(cl->ps->getName(), nick))
-                return;
-            ++players;
-            coop_prec::compare_one(cl);
-        }
-    } scan = { nick, 0 };
-    Level().Server->ForEachClientDo(scan);
-    Msg("* [coop-rec2] compare done: players=%u", scan.players);
-}
-
-// COOP-DIAG TEMP rec2: coop_body_dump (any machine, also a client): what THIS machine's own actor really has. Compare with the host's record of this player.
-void coop_body_dump_cmd(LPCSTR args)
-{
-    CActor* a = smart_cast<CActor*>(Level().CurrentControlEntity());
-    if (!a)
-    {
-        Msg("! [coop-body] no local actor here");
-        return;
-    }
-    CActorCondition& c = a->conditions();
-    const Fvector p = a->Position();
-    Msg("* [coop-body] local actor %s: health=%.3f power=%.3f radiation=%.3f psy=%.3f sleepiness=%.3f satiety=%.3f thirst=%.3f bleeding=%.3f money=%u active_slot=%u pos=(%.1f %.1f %.1f)",
-        a->Name(), c.GetHealth(), c.GetPower(), c.GetRadiation(), c.GetPsy(), c.GetSleepiness(), c.GetSatiety(), c.GetThirst(), c.BleedingSpeed(),
-        (u32)a->get_money(), (u32)a->inventory().GetActiveSlot(), p.x, p.y, p.z);
-}
-
 // ---- COOP: rec3 -- entry points for the engine and for Lua (host only; on a client and in solo they do nothing) ----------------------------------
 int g_coop_rec_period = 30; // COOP: rec4a (was 20) -- seconds between rounds of snapshots; inside a round ONE player per second (the gap is fixed); 0 = off. Console: coop_rec_period
 int g_coop_start_money = 2500; // COOP: rec4a -- money a NEWCOMER (no record in the store) gets once; 0 = none. Console: coop_start_money
@@ -4149,7 +3395,7 @@ void coop_rec_tick()
         return;
     coop_prec::pending_tick((s32)g_coop_start_money); // COOP: rec4a -- players who joined a few seconds ago
     coop_prec::wi_tick(); // COOP: worldinfo1
-    coop_prec::cp_tick(); // COOP-DIAG TEMP corpse1
+    coop_prec::cp_tick(); // COOP: corpse1 (job queue of corpse2)
     coop_prec::cr_tick(); // COOP: corpse2
     // COOP: rec4a -- a ROUND of snapshots: one player per second (fixed gap), a new round every g_coop_rec_period seconds
     static u32 s_next = 0, s_round_start = 0, s_cursor = 0;
@@ -4290,7 +3536,7 @@ bool coop_rec_check(LPCSTR nick, const u8* d, size_t n, char* text, size_t cap)
 void coop_rec_set_slot(LPCSTR slot) { strncpy_s(coop_prec::g_slot, sizeof(coop_prec::g_slot), slot ? slot : "", _TRUNCATE); }
 LPCSTR coop_rec_get_slot() { return coop_prec::g_slot; }
 
-// COOP-DIAG TEMP rec3: coop_rec_store [list | clear | unlock <nick> | journal] (host only)
+// COOP: rec3 -- maintenance command coop_rec_store [list | clear | unlock <nick> | journal] (host only)
 void coop_rec_store_cmd(LPCSTR args)
 {
     if (!coop_prec::coop_host())
@@ -4411,124 +3657,6 @@ void coop_world_infos_put(LPCSTR text)
             cur += *p;
     }
     Msg("* [coop-worldinfo] %u info portion(s) of the shared story were loaded from the save", (u32)v.size());
-}
-
-// COOP-DIAG TEMP corpse1: coop_corpse_probe [nick|-] [section ...] | list   (host only), see coop_prec::cp_jobs
-void coop_corpse_probe_cmd(LPCSTR args)
-{
-    if (!g_pGameLevel || !Level().Server || !coop_prec::coop_host())
-    {
-        Msg("! [coop-corpse] works on the host of a coop game only");
-        return;
-    }
-    string256 buf;
-    buf[0] = 0;
-    if (args)
-        strncpy_s(buf, sizeof(buf), args, _TRUNCATE);
-    char* tok[10];
-    u32 nt = 0;
-    for (char* p = buf; *p && nt < 10;)
-    {
-        while (*p == ' ' || *p == '\t')
-            ++p;
-        if (!*p)
-            break;
-        tok[nt++] = p;
-        while (*p && *p != ' ' && *p != '\t')
-            ++p;
-        if (*p)
-            *p++ = 0;
-    }
-    if (nt > 0 && 0 == _stricmp(tok[0], "pack")) // COOP: corpse2 -- what a save would write now (nothing is written)
-    {
-        xr_vector<u8> blob;
-        u32 items = 0, bad = 0;
-        const u32 n = coop_prec::cr_collect(blob, items, bad);
-        xr_vector<coop_prec::cr_body> back;
-        const char* err = nullptr;
-        const bool ok = coop_prec::cr_parse(blob.data(), blob.size(), back, err);
-        Msg("* [coop-corpse2] pack test: %u corpse(s), %u item(s), %u bytes, %u problem(s); read back: %s (%u corpse(s))", n, items, (u32)blob.size(), bad, ok ? "OK" : (err ? err : "FAILED"), (u32)back.size());
-        return;
-    }
-    if (nt > 0 && 0 == _stricmp(tok[0], "list"))
-    {
-        coop_prec::cp_list();
-        return;
-    }
-    const char* nick = (nt > 0 && 0 != xr_strcmp(tok[0], "-")) ? tok[0] : "";
-    xrClientData* cl = coop_prec::find_player(nick);
-    CSE_ALifeCreatureActor* src = cl ? smart_cast<CSE_ALifeCreatureActor*>(cl->owner) : nullptr;
-    CActor* sa = src ? smart_cast<CActor*>(Level().Objects.net_Find(src->ID)) : nullptr;
-    if (!src || !sa || !sa->g_Alive())
-    {
-        Msg("! [coop-corpse] the player '%s' was not found or has no live body: nothing was created", nick[0] ? nick : "(host)");
-        return;
-    }
-    game_sv_freemp* fm = smart_cast<game_sv_freemp*>(Level().Server->game);
-    IClient* sc = Level().Server->GetServerClient();
-    if (!fm || !sc)
-    {
-        Msg("! [coop-corpse] no game_sv_freemp / no server client: nothing was created");
-        return;
-    }
-    CSE_Abstract* E = fm->spawn_begin("mp_actor");
-    CSE_ALifeCreatureActor* pA = smart_cast<CSE_ALifeCreatureActor*>(E);
-    if (!pA)
-    {
-        Msg("! [coop-corpse] section mp_actor is not a creature actor: nothing was created");
-        F_entity_Destroy(E);
-        return;
-    }
-    E->s_flags.assign(M_SPAWN_OBJECT_LOCAL); // owned by the server client, NOT a player body (no M_SPAWN_OBJECT_ASPLAYER)
-    Fvector p = sa->Position();
-    const Fvector& d = sa->Direction();
-    p.x += d.x * 2.f;
-    p.y += 0.2f;
-    p.z += d.z * 2.f;
-    E->o_Position.set(p);
-    E->o_Angle.set(src->o_Angle);
-    pA->o_model = src->o_model;
-    pA->o_torso = src->o_torso;
-    pA->s_team = src->s_team;
-    pA->set_health(-1.f); // dead
-    CSE_Visual* v = smart_cast<CSE_Visual*>(E);
-    CSE_Visual* sv = smart_cast<CSE_Visual*>(src);
-    if (v && sv && sv->get_visual() && sv->get_visual()[0])
-        v->set_visual(sv->get_visual()); // the same look as the player next to whom it lies
-    CSE_Abstract* body = fm->spawn_end(E, sc->ID);
-    if (!body)
-    {
-        Msg("! [coop-corpse] spawn_end gave no entity");
-        return;
-    }
-    static const char* const k_default[] = { "wpn_pm", "ammo_9x18_fmj", "medkit", "bread" };
-    u32 given = 0, asked = 0;
-    if (nt > 1)
-    {
-        for (u32 i = 1; i < nt; ++i)
-        {
-            ++asked;
-            if (fm->SpawnItemToActor(body->ID, tok[i]))
-                ++given;
-        }
-    }
-    else
-    {
-        for (u32 i = 0; i < 4; ++i)
-        {
-            ++asked;
-            if (fm->SpawnItemToActor(body->ID, k_default[i]))
-                ++given;
-        }
-    }
-    Msg("* [coop-corpse] probe: dead body id=%u created 2 m in front of %s, %u of %u item(s) spawned into it (server-owned, not in the A-Life registry)", (u32)body->ID, nick[0] ? nick : "(host)", given, asked);
-    coop_prec::cp_job j;
-    j.id = body->ID;
-    j.born = Device.dwTimeGlobal;
-    j.due = Device.dwTimeGlobal + 300;
-    j.stage = 0;
-    j.expect = given;
-    coop_prec::cp_jobs().push_back(j);
 }
 
 // COOP: corpse2 -- the corpses of the world as ONE binary string for the save (host only); false = none

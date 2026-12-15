@@ -744,8 +744,6 @@ void CWeaponMagazined::ReloadMagazine()
 	VERIFY((u32)iAmmoElapsed == m_magazine.size());
 
 	//выкинуть коробку патронов, если она пустая
-	if (m_pCurrentAmmo && !m_pCurrentAmmo->m_boxCurr) // COOP-DIAG TEMP ammo0
-		Msg("* [coop-ammo0] weapon site 1 (reload): box id=%u sect=%s is empty, OnServer=%d Local=%d", (u32)m_pCurrentAmmo->ID(), m_pCurrentAmmo->cNameSect().c_str(), (int)OnServer(), (int)Local());
 	if(m_pCurrentAmmo && !m_pCurrentAmmo->m_boxCurr && OnServer()) 
 		m_pCurrentAmmo->SetDropManual(TRUE);
 
@@ -850,8 +848,6 @@ u8 CWeaponMagazined::AddCartridge(u8 cnt)
 	VERIFY((u32)iAmmoElapsed == m_magazine.size());
 
 	//�������� ������� ��������, ���� ��� ������
-	if (m_pCurrentAmmo && !m_pCurrentAmmo->m_boxCurr) // COOP-DIAG TEMP ammo0
-		Msg("* [coop-ammo0] weapon site 2 (add cartridge): box id=%u sect=%s is empty, OnServer=%d Local=%d", (u32)m_pCurrentAmmo->ID(), m_pCurrentAmmo->cNameSect().c_str(), (int)OnServer(), (int)Local());
 	if (m_pCurrentAmmo && !m_pCurrentAmmo->m_boxCurr && OnServer())
 	{
 		m_pCurrentAmmo->SetDropManual(TRUE);

@@ -103,15 +103,6 @@ function verify(fname)
     return res
 end
 
--- COOP-DIAG TEMP rec4a: called by the C++ side at the start of every coop save with the raw text of the command: who asked for this save? (Lua call stack, best effort)
-function log_origin(args)
-    pcall(function()
-        local tb = (debug and debug.traceback) and debug.traceback("", 1) or "(no debug.traceback)"
-        L("save requested, args='" .. tostring(args) .. "', Lua stack:" .. tostring(tb))
-    end)
-end
-
-
 -- ===== COOP: votel1 -- the autosave and the vote "load a save" (F9) =====================================================================================
 -- Host: the engine calls autosave_tick() once a second (game_sv_freemp::Update). F9 on the host -> vote_f9() -> console "cl_votestart coopload <slot>".
 -- The engine (game_sv_mp::UpdateVote) counts the votes: more than half of ALL connected players say yes (a player who does not answer counts as "no", a tie = no),

@@ -150,8 +150,6 @@ void CWeaponAmmo::OnH_B_Chield()
 
 void CWeaponAmmo::OnH_B_Independent(bool just_before_destroy) 
 {
-	if (!Useful()) // COOP-DIAG TEMP ammo0
-		Msg("* [coop-ammo0] CWeaponAmmo::OnH_B_Independent: empty box id=%u sect=%s Local=%d just_before_destroy=%d", (u32)ID(), cNameSect().c_str(), (int)Local(), (int)just_before_destroy);
 	if(!Useful()) {
 		
 		if (Local()){

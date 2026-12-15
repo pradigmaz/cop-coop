@@ -68,8 +68,6 @@ bool CALifeObjectRegistry::save				(IWriter &memory_stream, CSE_ALifeDynamicObje
 			if (child && child->can_save())
 			{
 				++s_coop_unreg_saved;
-				if (s_coop_unreg_saved <= 12) // COOP-DIAG TEMP worldfix1
-					Msg("* [coop-save239] unregistered child saved: id=%u sect=%s parent=%u", (u32)child->ID, child->s_name.c_str(), (u32)object->ID);
 			}
 		}
 		if (!child)

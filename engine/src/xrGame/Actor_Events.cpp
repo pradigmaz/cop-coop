@@ -331,7 +331,6 @@ void CActor::OnEvent(NET_Packet& P, u16 type)
 				cc.ClearWounds();
 				ClearBloodWounds();
 			}
-			Msg("* [coop-rec2] body set on this machine (local=%d): health=%.3f power=%.3f radiation=%.3f psy=%.3f sleepiness=%.3f satiety=%.3f thirst=%.3f", Local() ? 1 : 0, cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6]); // COOP-DIAG TEMP rec2
 		}break;
 	case GEG_PLAYER_ATTACH_HOLDER:
 		{

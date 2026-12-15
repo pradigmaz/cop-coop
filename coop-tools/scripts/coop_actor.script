@@ -226,10 +226,6 @@ local function cs_shelter_tick(el)
     local now = time_global()
     lz_nm_surge_cover.update(now)
     local safe = lz_nm_surge_cover.actor_in_dynamic_cover() and true or false
-    if (cs.dbg_next or 0) <= now then -- COOP-DIAG TEMP rec4a2: shelter state of this client every 4 s (the surge kill in a shelter after a respawn)
-        cs.dbg_next = now + 4000
-        coop_log("[coop-surge] COOP-DIAG TEMP client shelter: el=" .. string.format("%.0f", el) .. " safe=" .. tostring(safe) .. " late=" .. tostring(cs.late) .. " cover_started=" .. tostring(cs.cover_started) .. " task_given=" .. tostring(m.task_given) .. " actor=" .. tostring(db.actor and db.actor:id()))
-    end
     if cs.cover_sent ~= safe or now >= (cs.cover_next or 0) then
         cs.cover_sent = safe
         cs.cover_next = now + 1000
@@ -377,10 +373,6 @@ local function coop_surge_damage_tick(my_id)
                 if not rep_ok then rep = -1 end
                 local in_static = coop_remote_in_static_cover(m, o:position())
                 local safe = in_static or rep == 1
-                if sd.logged < 150 then -- COOP-DIAG TEMP rec4a2: the verdict of the host for every remote player, once a second from 140 s
-                    sd.logged = sd.logged + 1
-                    coop_log("[coop-surge] COOP-DIAG TEMP host verdict id=" .. tostring(id) .. " dsec=" .. tostring(dsec) .. " rep=" .. tostring(rep) .. " static=" .. tostring(in_static) .. " safe=" .. tostring(safe))
-                end
                 if not safe then
                     if dsec >= 185 then
                         o:kill(o)

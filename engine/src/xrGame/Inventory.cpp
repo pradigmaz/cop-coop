@@ -938,7 +938,7 @@ void CInventory::UpdateDropTasks()
 
 void CInventory::UpdateDropItem(PIItem pIItem)
 {
-	// COOP: worldfix1 (+ COOP-DIAG TEMP ammo0) -- a spent ammo box (0 rounds) must leave the inventory like in solo. The vanilla trigger (SetDropManual in the weapon code) sits
+	// COOP: worldfix1 -- a spent ammo box (0 rounds) must leave the inventory like in solo. The vanilla trigger (SetDropManual in the weapon code) sits
 	// behind OnServer() inside the reload of the machine that runs it; in coop boxes stayed in the inventory with 0 rounds. The host (the server) now sends any such box
 	// through the normal drop -> OnH_B_Independent -> DestroyObject path.
 	if (!IsGameTypeSingle() && OnServer() && !pIItem->GetDropManual())
@@ -946,15 +946,12 @@ void CInventory::UpdateDropItem(PIItem pIItem)
 		CWeaponAmmo* coop_ammo = smart_cast<CWeaponAmmo*>(pIItem);
 		if (coop_ammo && !coop_ammo->m_boxCurr)
 		{
-			Msg("* [coop-ammo0] sweeper: empty box id=%u sect=%s parent=%u -> SetDropManual", (u32)coop_ammo->ID(), coop_ammo->cNameSect().c_str(), coop_ammo->H_Parent() ? (u32)coop_ammo->H_Parent()->ID() : 0xffffu);
 			coop_ammo->SetDropManual(TRUE);
 		}
 	}
 	if( pIItem->GetDropManual() )
 	{
 		pIItem->SetDropManual(FALSE);
-		if (CWeaponAmmo* coop_ammo2 = smart_cast<CWeaponAmmo*>(pIItem)) // COOP-DIAG TEMP ammo0
-			Msg("* [coop-ammo0] UpdateDropItem: drop of ammo id=%u sect=%s rounds=%u OnServer=%d", (u32)coop_ammo2->ID(), coop_ammo2->cNameSect().c_str(), (u32)coop_ammo2->m_boxCurr, (int)OnServer());
 		pIItem->DenyTrade();
 
 		if ( OnServer() ) 
