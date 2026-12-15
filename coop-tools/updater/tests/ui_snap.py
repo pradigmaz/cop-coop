@@ -124,7 +124,7 @@ def main(outdir):
     page(3)
     snap("07b_about")
     page(0)
-    assert "Неофициальный" in win.home_title.text() and win.btn_thread.isEnabled() and ui.THREAD_URL.startswith("https://ap-pro.ru/")
+    assert ("Неофициальный" in win.home_title_text) and not win.home_title.pixmap().isNull() and win.btn_thread.isEnabled() and ui.THREAD_URL.startswith("https://ap-pro.ru/")
 
     # 4. cancel in the middle of an update: the game keeps the old files
     before = {r: open(os.path.join(game, *r.split("/")), "rb").read() for r in ("bin/xrGame.dll",)}

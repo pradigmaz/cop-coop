@@ -67,6 +67,9 @@ def crash_log(text):
         pass
 
 
+BANNER_H = 140  # COOP: height of the home banner in px
+
+
 def asset(name):
     """A picture bundled with the program: coopupd/assets/<name> (inside the exe PyInstaller unpacks it to _MEIPASS)."""
     if getattr(sys, "_MEIPASS", None):
@@ -111,8 +114,8 @@ class MainWindow(QWidget):
         super().__init__()
         self.setObjectName("root")
         self.setWindowTitle(TITLE)
-        self.resize(900, 580)
-        self.setMinimumSize(780, 520)
+        self.resize(900, 600)  # COOP: the home banner made the page taller (was 900x580, minimum 780x520)
+        self.setMinimumSize(780, 570)
         self.game, self.source, self.settings, self.runner = game_dir, source, settings, runner
         self.exe_path = exe_path  # set only when running as the built exe (self-update works only then)
         self.release_instance = lambda: None  # run() puts the single-instance unlock here: the new exe must be able to start
@@ -197,7 +200,19 @@ class MainWindow(QWidget):
         bl.addWidget(self.btn_later)
         lay.addWidget(self.banner)
 
-        self.home_title = label("Неофициальный кооператив для Chronicles of Pripyat", "title", wrap=True)
+        # COOP: the banner of the forum thread replaces the text title; the text stays as the tooltip and as the fallback if the file is missing
+        self.home_title_text = "Неофициальный кооператив для Chronicles of Pripyat"
+        banner_pm = QPixmap(asset("coop_banner.png"))
+        if not banner_pm.isNull():
+            banner_pm = banner_pm.scaledToHeight(BANNER_H, Qt.SmoothTransformation)
+            self.home_title = QLabel()  # no word wrap: a wrapped label does not get the height of its picture from Qt
+            self.home_title.setPixmap(banner_pm)
+            self.home_title.setFixedHeight(banner_pm.height() + 4)
+            self.home_title.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            self.home_title.setToolTip(self.home_title_text)
+            self.home_title.setAccessibleName(self.home_title_text)
+        else:
+            self.home_title = label(self.home_title_text, "title", wrap=True)
         lay.addWidget(self.home_title)
         lay.addWidget(label("Играйте в Припяти вместе с друзьями.", "muted"))
 
