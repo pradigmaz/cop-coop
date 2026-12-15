@@ -41,9 +41,10 @@ def _write_json(p, d):
         f.write("\n")
 
 
-def build_release(pack_dir, tree, release_id, kord_version, notes="", keep=8, updater=None, extra_kord=()):
+def build_release(pack_dir, tree, release_id, kord_version, notes="", keep=8, updater=None, extra_kord=(), remove=(), mirrors=None):
     """pack_dir: <pack>\\game\\... (files for the game folder) and <pack>\\<patcher>.ps1. tree: the working folder of the branch.
-    updater: {"version": "1.0.0", "exe": path} to publish a new updater exe, or None to keep the old entry."""
+    updater: {"version": "1.0.0", "exe": path} to publish a new updater exe, or None to keep the old entry.
+    remove: files of older versions that must disappear from the game (relative paths). mirrors: https raw base URLs of the mirrors, or None to keep the old list."""
     if not ID_RE.match(release_id):
         raise ValueError("release id must look like v0.11.0-alpha: %r" % release_id)
     game = os.path.join(pack_dir, "game")
@@ -72,10 +73,15 @@ def build_release(pack_dir, tree, release_id, kord_version, notes="", keep=8, up
         added += new
         added_bytes += size if new else 0
     supported = [kord_version] + [v for v in extra_kord if v != kord_version]
+    remove = [norm_rel(r) for r in remove]
+    if mirrors is not None and any(not str(m).startswith("https://") for m in mirrors):
+        raise ValueError("mirrors must be https URLs")
     created = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     manifest = {"schema": 1, "id": release_id, "created": created, "notes": notes,
                 "kord": {"supported": supported, "label": kord_label(kord_version)},
                 "files": files, "tools": tools, "patcher": patcher}
+    if remove:
+        manifest["remove"] = remove
     _write_json(os.path.join(tree, "releases", release_id + ".json"), manifest)
 
     cat = _read_json(os.path.join(tree, "latest.json"), {"schema": 1, "releases": []})
@@ -91,6 +97,8 @@ def build_release(pack_dir, tree, release_id, kord_version, notes="", keep=8, up
             os.remove(os.path.join(tree, "releases", e["id"] + ".json"))
         except OSError:
             pass
+    if mirrors is not None:
+        cat["mirrors"] = list(mirrors)
     if updater:
         sha, size, new = _put_blob(tree, updater["exe"])
         cat["updater"] = {"version": updater["version"], "name": os.path.basename(updater["exe"]), "size": size, "sha256": sha}

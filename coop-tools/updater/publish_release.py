@@ -39,17 +39,20 @@ def main():
     ap.add_argument("--notes", default="")
     ap.add_argument("--keep", type=int, default=8)
     ap.add_argument("--tree", default=r"B:\dev\coop-out\release-tree")
-    ap.add_argument("--remote", default="https://github.com/sirhimus/cop-coop.git")
+    ap.add_argument("--remote", action="append", help="git remote URL to push to; repeat for mirrors (the first one is also where the published branch is read from). Default: GitHub")
+    ap.add_argument("--mirror-base", action="append", help="raw-file base URL of a mirror, written into latest.json for the updater; repeat. Keeps the old list when not given")
+    ap.add_argument("--remove", nargs="*", default=[], help="paths (relative to the game folder) of files of older versions that must be removed")
     ap.add_argument("--updater-exe")
     ap.add_argument("--updater-version")
     ap.add_argument("--no-push", action="store_true")
     a = ap.parse_args()
+    remotes = a.remote or ["https://github.com/sirhimus/cop-coop.git"]
     up = {"version": a.updater_version, "exe": a.updater_exe} if a.updater_exe else None
     if up and not up["version"]:
         raise SystemExit("--updater-exe needs --updater-version")
     if not os.path.isfile(os.path.join(a.tree, "latest.json")):  # first run on this PC: take what is already published
         tmp = tempfile.mkdtemp()
-        r = git(["clone", "--depth", "1", "--branch", "coop-release", a.remote, os.path.join(tmp, "c")], tmp, check=False)
+        r = git(["clone", "--depth", "1", "--branch", "coop-release", remotes[0], os.path.join(tmp, "c")], tmp, check=False)
         if r.returncode == 0:
             shutil.rmtree(os.path.join(tmp, "c", ".git"), onerror=_rm)
             shutil.copytree(os.path.join(tmp, "c"), a.tree, dirs_exist_ok=True)
@@ -57,7 +60,7 @@ def main():
         else:
             print("no coop-release branch yet: starting empty")
         shutil.rmtree(tmp, onerror=_rm)
-    s = build_release(a.pack, a.tree, a.id, a.kord, a.notes, a.keep, up, a.extra_kord)
+    s = build_release(a.pack, a.tree, a.id, a.kord, a.notes, a.keep, up, a.extra_kord, a.remove, a.mirror_base)
     print("tree: %s" % a.tree)
     print("files in release: %(files)d, new blobs: %(new_blobs)d (%(new_bytes)d bytes), removed blobs: %(removed_blobs)d" % s)
     print("kept releases: %s; dropped: %s; tree size: %.1f MB" % (", ".join(s["kept_releases"]), ", ".join(s["dropped_releases"]) or "-", s["tree_bytes"] / 1048576.0))
@@ -70,8 +73,16 @@ def main():
         git(["init", "-b", "coop-release"], work)
         git(["add", "-A"], work)
         git(["commit", "-m", "coop-release: %s (%s)\n\n%s" % (a.id, a.kord, TRAILERS)], work)
-        git(["push", "--force", a.remote, "HEAD:refs/heads/coop-release"], work)
-        print("PUSHED: coop-release now holds one commit with %s" % ", ".join(s["kept_releases"]))
+        failed = []
+        for rem in remotes:
+            r = git(["push", "--force", rem, "HEAD:refs/heads/coop-release"], work, check=False)
+            if r.returncode == 0:
+                print("PUSHED to %s: coop-release now holds one commit with %s" % (rem, ", ".join(s["kept_releases"])))
+            else:
+                failed.append(rem)
+                print("PUSH FAILED to %s:\n%s%s" % (rem, r.stdout, r.stderr))
+        if failed:
+            raise SystemExit("not pushed: " + ", ".join(failed))
     finally:
         shutil.rmtree(work, onerror=_rm)
 
