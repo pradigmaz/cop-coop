@@ -176,20 +176,20 @@ def describe(st):
     if s == "mismatch":
         kind, h, w = st["mismatch"]
         if kind == "older":
-            text = "Игра на версии %s, а кооп-мод собран для %s. Обновите игру лаунчером Корда, затем вернитесь сюда." % (h, w)
+            text = "Игра на версии %s, а кооп-аддон собран для %s. Обновите игру лаунчером Корда, затем вернитесь сюда." % (h, w)
         elif kind == "newer":
-            text = "Игра на версии %s, а кооп-мод пока собран для %s. Подождите нового выпуска кооп-мода: до тех пор устанавливать нельзя, чтобы не сломать игру." % (h, w)
+            text = "Игра на версии %s, а кооп-аддон пока собран для %s. Подождите нового выпуска кооп-аддона: до тех пор устанавливать нельзя, чтобы не сломать игру." % (h, w)
         else:
             text = "Не удаётся определить версию игры (нет файла .launcher\\installed-state.json). Проверьте, что выбрана папка игры, установленной лаунчером Корда."
         return {"title": "Версия игры не подходит", "tone": "bad", "action": None, "button": "Установить", "restore": False, "text": text}
     if s == "not_installed":
-        return {"title": "Кооп-мод не установлен", "tone": "info", "action": "install", "button": "Установить", "restore": False,
+        return {"title": "Кооп-аддон не установлен", "tone": "info", "action": "install", "button": "Установить", "restore": False,
                 "text": "Будет установлена версия %s. Скачать: %s. Заменяемые файлы игры сохранятся в резервную копию." % (new, size)}
     if s == "update":
         return {"title": "Доступно обновление", "tone": "info", "action": "install", "button": "Обновить", "restore": True,
                 "text": "Установлено: %s. Доступно: %s. Скачать: %s." % (have, new, size)}
     if s == "repair":
-        return {"title": "Файлы кооп-мода изменились", "tone": "warn", "action": "repair", "button": "Восстановить", "restore": False,
+        return {"title": "Файлы кооп-аддона изменились", "tone": "warn", "action": "repair", "button": "Восстановить", "restore": False,
                 "text": "Часть файлов отличается от выпуска (например, их заменил лаунчер Корда). Нажмите «Восстановить»: скачать %s." % size}
     if s == "patch":
         return {"title": "Нужно заново применить патч", "tone": "warn", "action": "repair", "button": "Восстановить", "restore": False,

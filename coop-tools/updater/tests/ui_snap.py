@@ -121,7 +121,10 @@ def main(outdir):
     snap("06_versions")
     page(2)
     snap("07_settings")
+    page(3)
+    snap("07b_about")
     page(0)
+    assert "Неофициальный" in win.home_title.text() and not win.btn_thread.isEnabled()
 
     # 4. cancel in the middle of an update: the game keeps the old files
     before = {r: open(os.path.join(game, *r.split("/")), "rb").read() for r in ("bin/xrGame.dll",)}

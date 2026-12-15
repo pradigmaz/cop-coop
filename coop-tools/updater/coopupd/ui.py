@@ -9,11 +9,11 @@ import time
 import traceback
 
 from PySide6.QtCore import QLockFile, QThread, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget,
                                QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
-from . import __version__, core, icon, service
+from . import NAME, THREAD_URL, __version__, core, icon, service
 
 TITLE = "Chronicles of Pripyat: Co-op Updater"
 
@@ -26,7 +26,9 @@ QLabel#brandsub { color: #7d8390; font-size: 11px; }
 QPushButton#navbtn { text-align: left; padding: 11px 18px; border: none; border-left: 3px solid transparent; background: transparent; color: #9aa0ac; border-radius: 0; }
 QPushButton#navbtn:hover { background: #171a20; color: #e4e6eb; }
 QPushButton#navbtn:checked { background: #1b1f27; border-left: 3px solid #d9a441; color: #ffffff; font-weight: 600; }
-QLabel#title { font-size: 24px; font-weight: 700; color: #ffffff; }
+QLabel#title { font-size: 22px; font-weight: 700; color: #ffffff; }
+QLabel#h2 { font-size: 19px; font-weight: 700; color: #ffffff; }
+QLabel#hd { font-size: 15px; font-weight: 700; color: #ffffff; }
 QLabel#muted { color: #8c92a0; }
 QLabel#key { color: #7d8390; }
 QFrame#card { background: #1a1d24; border: 1px solid #272b35; border-radius: 10px; }
@@ -41,6 +43,10 @@ QPushButton:hover { background: #2d323d; }
 QPushButton:disabled { background: #1d2027; color: #5d6370; border: 1px solid #272b35; }
 QPushButton#primary { background: #d9a441; border: 1px solid #d9a441; color: #15171c; font-weight: 700; padding: 10px 26px; }
 QPushButton#primary:hover { background: #e6b350; }
+QPushButton#outline { background: transparent; border: 1px solid #d9a441; color: #e7b64f; padding: 10px 26px; }
+QPushButton#outline:hover { background: #2b2412; }
+QPushButton#outline:disabled { border: 1px solid #3a3d45; color: #6b707b; }
+QFrame#sep { background: #272b35; }
 QPushButton#primary:disabled { background: #3a3d45; border: 1px solid #3a3d45; color: #80858f; }
 QProgressBar { background: #252932; border: none; border-radius: 5px; min-height: 10px; max-height: 10px; }
 QProgressBar::chunk { background: #d9a441; border-radius: 5px; }
@@ -59,6 +65,13 @@ def crash_log(text):
             f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + text + "\n")
     except OSError:
         pass
+
+
+def asset(name):
+    """A picture bundled with the program: coopupd/assets/<name> (inside the exe PyInstaller unpacks it to _MEIPASS)."""
+    if getattr(sys, "_MEIPASS", None):
+        return os.path.join(sys._MEIPASS, "coopupd", "assets", name)
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", name)
 
 
 class Worker(QThread):
@@ -136,7 +149,7 @@ class MainWindow(QWidget):
         group = QButtonGroup(self)
         group.setExclusive(True)
         self.nav_buttons = []
-        for i, name in enumerate(("Главная", "Версии", "Настройки")):
+        for i, name in enumerate(("Главная", "Версии", "Настройки", "О проекте")):
             b = QPushButton(name)
             b.setObjectName("navbtn")
             b.setCheckable(True)
@@ -153,6 +166,7 @@ class MainWindow(QWidget):
         self.pages.addWidget(self._home())
         self.pages.addWidget(self._versions())
         self.pages.addWidget(self._settings())
+        self.pages.addWidget(self._about())
         outer.addWidget(self.pages, 1)
 
     @staticmethod
@@ -183,7 +197,8 @@ class MainWindow(QWidget):
         bl.addWidget(self.btn_later)
         lay.addWidget(self.banner)
 
-        lay.addWidget(label("Кооператив для Chronicles of Pripyat", "title"))
+        self.home_title = label("Неофициальный кооператив для Chronicles of Pripyat", "title", wrap=True)
+        lay.addWidget(self.home_title)
         lay.addWidget(label("Играйте в Припяти вместе с друзьями.", "muted"))
 
         card = QFrame()
@@ -196,7 +211,7 @@ class MainWindow(QWidget):
         grid.setVerticalSpacing(5)
         self.v_coop, self.v_game, self.v_dir = label(), label(), label()
         self.v_dir.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        for r, (k, v) in enumerate((("Кооп-мод", self.v_coop), ("Игра (лаунчер Корда)", self.v_game), ("Папка игры", self.v_dir))):
+        for r, (k, v) in enumerate((("Кооп-аддон", self.v_coop), ("Игра (лаунчер Корда)", self.v_game), ("Папка игры", self.v_dir))):
             grid.addWidget(label(k, "key"), r, 0)
             grid.addWidget(v, r, 1)
         grid.setColumnStretch(1, 1)
@@ -231,7 +246,7 @@ class MainWindow(QWidget):
         self.btn_cancel = QPushButton("Отмена")
         self.btn_cancel.clicked.connect(self._cancel_clicked)
         self.btn_restore = QPushButton("Восстановить")
-        self.btn_restore.setToolTip("Заново поставить файлы кооп-мода и применить патч")
+        self.btn_restore.setToolTip("Заново поставить файлы кооп-аддона и применить патч")
         self.btn_restore.clicked.connect(lambda: self.start_install(self.st["latest"]) if self.st and self.st.get("latest") else None)
         for b in (self.btn_main, self.btn_pause, self.btn_cancel, self.btn_restore):
             row.addWidget(b)
@@ -247,7 +262,7 @@ class MainWindow(QWidget):
         lay = QVBoxLayout(page)
         lay.setContentsMargins(30, 26, 30, 26)
         lay.setSpacing(12)
-        lay.addWidget(label("Версии кооп-мода", "title"))
+        lay.addWidget(label("Версии кооп-аддона", "title"))
         lay.addWidget(label("Здесь можно поставить любой из последних выпусков, в том числе предыдущий, если новый не нравится.", "muted", wrap=True))
         self.vlist = QListWidget()
         self.vlist.currentRowChanged.connect(self._version_selected)
@@ -301,6 +316,66 @@ class MainWindow(QWidget):
         lay.addWidget(card)
         lay.addStretch(1)
         return page
+
+    def _about(self):
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(30, 26, 30, 26)
+        outer.addStretch(1)
+        card = QFrame()
+        card.setObjectName("card")
+        card.setMaximumWidth(470)
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(26, 20, 26, 22)
+        cl.setSpacing(10)
+        cl.addWidget(label("О проекте", "hd"))
+        cl.addWidget(self._sep())
+        for text, name in ((NAME, "h2"), ("IX-Ray · Апдейтер %s" % __version__, "muted")):
+            w = label(text, name)
+            w.setAlignment(Qt.AlignHCenter)
+            cl.addWidget(w)
+        cl.addWidget(self._sep())
+        logo = QLabel()
+        logo.setAlignment(Qt.AlignHCenter)
+        pm = QPixmap(asset("appro_logo.png"))  # COOP: forum picture shipped in assets (text fallback if the file is missing)
+        if not pm.isNull():
+            logo.setPixmap(pm.scaledToHeight(64, Qt.SmoothTransformation))
+        else:
+            logo.setText("АП-ПРО")
+            logo.setObjectName("h2")
+        cl.addWidget(logo)
+        t = label("Тема %s" % NAME, "muted")
+        t.setAlignment(Qt.AlignHCenter)
+        cl.addWidget(t)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.btn_thread = QPushButton("Открыть тему ↗")
+        self.btn_thread.setObjectName("outline")
+        self.btn_thread.setCursor(Qt.PointingHandCursor)
+        ok = THREAD_URL.startswith("https://")
+        self.btn_thread.setEnabled(ok)
+        if not ok:
+            self.btn_thread.setToolTip("Ссылка на тему ещё не задана")
+        self.btn_thread.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(THREAD_URL)))
+        row.addWidget(self.btn_thread)
+        row.addStretch(1)
+        cl.addLayout(row)
+        cl.addWidget(self._sep())
+        note = label("Неофициальный кооперативный аддон для мода Chronicles of Pripyat. Разрабатывается отдельно от автора мода. "
+                     "Для игры нужен сам мод: его ставит и обновляет лаунчер Корда, а этот апдейтер ставит только файлы кооператива.", "muted", wrap=True)
+        note.setMinimumHeight(118)  # a wrapped label inside a card is not given its full height by Qt: reserve it
+        note.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        cl.addWidget(note)
+        outer.addWidget(card, 0, Qt.AlignHCenter)
+        outer.addStretch(2)
+        return page
+
+    @staticmethod
+    def _sep():
+        f = QFrame()
+        f.setObjectName("sep")
+        f.setFixedHeight(1)
+        return f
 
     # ------------------------------------------------------------ helpers
     def _open(self, path):
