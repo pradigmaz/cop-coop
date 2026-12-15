@@ -233,6 +233,7 @@ class T(unittest.TestCase):
         self.assertNotIn("http://evil.example/", src.bases)
         self.assertEqual(core.raw_base("gitlab", "u", "r"), "https://gitlab.com/u/r/-/raw/coop-release/")
         self.assertEqual(core.raw_base("codeberg", "u", "r"), "https://codeberg.org/u/r/raw/branch/coop-release/")
+        self.assertEqual(core.raw_base("gitea", "u", "r", host="gitea.com"), "https://gitea.com/u/r/raw/branch/coop-release/")
         self.publish("v0.2.0-alpha")  # the list of mirrors is kept when a later publish does not name it
         self.assertEqual(len(json.loads(rd(p))["mirrors"]), 2)
 

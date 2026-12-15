@@ -38,14 +38,17 @@ UA = "CoopUpdater/1"
 CHUNK = 256 * 1024
 
 
-def raw_base(kind, user, repo, branch="coop-release"):
-    """Raw-file base URL of a git host: github | gitlab | gitea (Codeberg and other Gitea servers: kind='gitea', host in `user` is not used, pass the full base yourself)."""
+def raw_base(kind, user, repo, branch="coop-release", host=None):
+    """Raw-file base URL of a git host: github | gitlab | codeberg | gitea (any Gitea/Forgejo server: pass its name in `host`, e.g. host='gitea.com')."""
     if kind == "github":
         return "https://raw.githubusercontent.com/%s/%s/%s/" % (user, repo, branch)
     if kind == "gitlab":
         return "https://gitlab.com/%s/%s/-/raw/%s/" % (user, repo, branch)
-    if kind == "codeberg":
-        return "https://codeberg.org/%s/%s/raw/branch/%s/" % (user, repo, branch)
+    if kind in ("codeberg", "gitea"):
+        h = host or ("codeberg.org" if kind == "codeberg" else None)
+        if not h:
+            raise ValueError("gitea needs host=")
+        return "https://%s/%s/%s/raw/branch/%s/" % (h, user, repo, branch)
     raise ValueError("unknown host kind: " + kind)
 
 
