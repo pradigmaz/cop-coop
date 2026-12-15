@@ -319,6 +319,12 @@ class T(unittest.TestCase):
         self.assertEqual(last["outcome"], "failed")
         self.assertIn("release built for", last["reason"])
 
+    def test_14_restart_environment(self):  # COOP: the restarted exe must not share the unpacked folder of the exe that exits (1.0.1)
+        env = core.fresh_process_env({"Path": "x", "TEMP": "t", "_PYI_APPLICATION_HOME_DIR": "a", "_PYI_ARCHIVE_FILE": "b", "_MEIPASS2": "c"})
+        self.assertEqual((env.get("Path"), env.get("TEMP")), ("x", "t"))
+        self.assertEqual([k for k in env if k.upper().startswith("_PYI_") or k.upper() == "_MEIPASS2"], [])
+        self.assertEqual(env["PYINSTALLER_RESET_ENVIRONMENT"], "1")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

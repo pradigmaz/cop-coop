@@ -577,3 +577,12 @@ def cleanup_old(current_exe):
         os.remove(current_exe + ".old")
     except OSError:
         pass
+
+
+def fresh_process_env(environ):
+    """COOP: environment for starting this exe again after a self-update. A onefile PyInstaller exe started with the variables of the running
+    one reuses its unpacked folder (_MEI...), and that folder is deleted when the old process exits: in 1.0.1 the new window then had no
+    base_library.zip and showed 'no connection' and 'game not found'. These variables make the new exe start as a fresh program."""
+    env = {k: v for k, v in environ.items() if not k.upper().startswith("_PYI_") and k.upper() != "_MEIPASS2"}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env

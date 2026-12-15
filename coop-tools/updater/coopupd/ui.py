@@ -768,7 +768,7 @@ class MainWindow(QWidget):
         core.log_event(self.game, operation="updater", outcome="completed", release=(self.st or {}).get("updater", {}).get("version"))
         QMessageBox.information(self, TITLE, "Апдейтер обновлён. Сейчас он перезапустится.")
         self.release_instance()
-        subprocess.Popen([self.exe_path], close_fds=True)
+        subprocess.Popen([self.exe_path], close_fds=True, env=core.fresh_process_env(os.environ))  # COOP: a fresh process, not a child of our unpacked folder
         QApplication.quit()
 
     def closeEvent(self, ev):
@@ -813,6 +813,8 @@ def run(argv=None):
         settings.set("game_dir", game)
     if exe_path:
         core.cleanup_old(exe_path)
+        for ms in (3000, 15000):  # COOP: right after a self-update the old exe is still closing, so the first attempt fails: try again a bit later
+            QTimer.singleShot(ms, lambda p=exe_path: core.cleanup_old(p))
     w = MainWindow(game, core.Source(bases or None), settings, exe_path=exe_path)
     w.release_instance = lock.unlock
     w.show()
