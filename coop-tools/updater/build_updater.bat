@@ -15,7 +15,7 @@ if not exist .venv\Scripts\python.exe (
 if errorlevel 1 exit /b 1
 .venv\Scripts\python.exe -m pip install PySide6-Essentials pyinstaller
 if errorlevel 1 exit /b 1
-.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --name CoopUpdater coop_updater.py
+.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --icon coop_updater.ico --name CoopUpdater coop_updater.py
 if errorlevel 1 exit /b 1
 echo.
 echo DONE: %~dp0dist\CoopUpdater.exe

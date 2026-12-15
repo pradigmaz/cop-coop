@@ -20,7 +20,7 @@ sys.path.insert(0, HERE)
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from coopupd import core, publish, service, ui  # noqa: E402
+from coopupd import core, icon, publish, service, ui  # noqa: E402
 from test_roundtrip import KORD, make_pack, w  # noqa: E402
 
 
@@ -56,6 +56,7 @@ def main(outdir):
 
     app = QApplication([])
     app.setStyleSheet(ui.QSS)
+    app.setWindowIcon(icon.qicon())
     settings = service.Settings(os.path.join(d, "settings.json"))
     win = ui.MainWindow(game, core.Source([base], retries=1, timeout=3), settings, runner=fake_runner)
     win.show()

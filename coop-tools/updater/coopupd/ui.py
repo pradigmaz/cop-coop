@@ -13,7 +13,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget,
                                QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
-from . import __version__, core, service
+from . import __version__, core, icon, service
 
 TITLE = "Chronicles of Pripyat: Co-op Updater"
 
@@ -662,6 +662,7 @@ def run(argv=None):
     sys.excepthook = lambda t, v, tb: crash_log("".join(traceback.format_exception(t, v, tb)))
     app = QApplication(sys.argv[:1])
     app.setStyleSheet(QSS)
+    app.setWindowIcon(icon.qicon())
     lock = QLockFile(os.path.join(tempfile.gettempdir(), "coop_updater.lock"))
     if not lock.tryLock(300):
         QMessageBox.information(None, TITLE, "Апдейтер уже запущен.")
