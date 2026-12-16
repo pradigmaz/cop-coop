@@ -468,6 +468,15 @@ function coop_actor_binder:become_local()
     local id = self.object:id()
     db.storage[id] = {}
     self.st = db.storage[id]
+    -- COOP: npcmem1 -- on the HOST the memory of the NPC scripts (pstor of db.actor) belongs to the player, not to the body: every new body gets the same table (kept and saved by coop_saves.script)
+    if alife() ~= nil then
+        pcall(function()
+            self.st.pstor = coop_saves.host_pstor()
+            local n = 0
+            for _ in pairs(self.st.pstor) do n = n + 1 end
+            coop_log("[coop] npcmem1: NPC memory table attached to the body " .. tostring(id) .. ", keys=" .. tostring(n))
+        end)
+    end
     db.add_actor(self.object)
     coop_log("[coop] local actor bound, id=" .. tostring(id))
     -- COOP: stash boxes. In solo the "item taken from a box" callback sits on the solo hero, not on the player. Host: run the stash manager; client: tell the host.

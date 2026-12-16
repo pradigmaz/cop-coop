@@ -180,11 +180,18 @@ void CUIActorMenu::TryRepairItem(CUIWindow* w, void* d)
 		return;
 	}
 	
-	if (!IsGameTypeSingle())
+	// COOP: repair1 -- the HOST (the machine that runs the Lua of the NPCs) repairs through Cord's own functions below (can_repair_item / question_repair_item / effect_repair_item:
+	// they know the price profile of every technician). The FreeMP branch asks for inventory_upgrades.how_much_repair, which Cord keeps local: fatal "Failed to get functor" at Azot
+	// (log 2026-12-16). A client has no NPC dialogs yet (M55): its click is logged instead of a fatal.
+	if (!IsGameTypeSingle() && !OnServer())
 	{
 		LPCSTR item_name = item->m_section_id.c_str();
 		luabind::functor<int> funct;
-		R_ASSERT2(ai().script_engine().functor("inventory_upgrades.how_much_repair", funct), make_string<const char*>("Failed to get functor <inventory_upgrades.how_much_repair>, item = %s", item_name));
+		if (!ai().script_engine().functor("inventory_upgrades.how_much_repair", funct))
+		{
+			Msg("! COOP: repair1: a client cannot repair yet (no functor <inventory_upgrades.how_much_repair>, M55), item = %s", item_name);
+			return;
+		}
 		int cost = funct(item_name, item->GetCondition());
 		NET_Packet P;
 		CGameObject::u_EventGen(P, GE_GAME_EVENT, item->object().ID());
@@ -294,6 +301,14 @@ void CUIActorMenu::RepairEffect_CurItem()
 	funct(item_name, item->GetCondition());
 
 	item->SetCondition(1.0f);
+	// COOP: repair1 -- the server entity of the item must get the repair too (a player record, another player, a reconnect would see the old condition): the event the FreeMP repair
+	// sends (xrServer_process_event.cpp GE_REPAIR_ITEM: sets m_fCondition and broadcasts).
+	if (!IsGameTypeSingle())
+	{
+		NET_Packet coop_P;
+		CGameObject::u_EventGen(coop_P, GE_REPAIR_ITEM, item->object().ID());
+		CGameObject::u_EventSend(coop_P);
+	}
 	UpdateConditionProgressBars();
 	SeparateUpgradeItem();
 	CUICellItem* itm = CurrentItem();

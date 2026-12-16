@@ -518,6 +518,34 @@ void CScriptGameObject::TransferMoney(int money, CScriptGameObject* pForWho)
 	CInventoryOwner* pOtherOwner = pForWho->object().cast_inventory_owner();
 	VERIFY(pOtherOwner);
 
+	// COOP: npcfix1 -- on the host the real balance of a player actor is game_PlayerState::money_for_round (the client UI writes it into the actor every frame), so a local
+	// set_money() of a payment to an NPC is undone within a second: the NPC kept the money and the player paid nothing (log test npcdiag1). Pay through the server path,
+	// the same one GiveMoney uses. NPC to NPC and solo are unchanged (the original code below).
+	if (!IsGameTypeSingle() && OnServer() && Level().Server)
+	{
+		game_sv_freemp* coop_srv = smart_cast<game_sv_freemp*>(Level().Server->game);
+		game_PlayerState* coop_ps_from = (coop_srv && smart_cast<CActor*>(&object())) ? coop_srv->get_eid(object().ID()) : nullptr;
+		game_PlayerState* coop_ps_to = (coop_srv && smart_cast<CActor*>(&pForWho->object())) ? coop_srv->get_eid(pForWho->object().ID()) : nullptr;
+		if (coop_ps_from || coop_ps_to)
+		{
+			const s64 coop_have = coop_ps_from ? (s64)coop_ps_from->money_for_round : (s64)pOurOwner->get_money();
+			if (coop_have - (s64)money < 0)
+			{
+				ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError, "Character does not have enought money");
+				return;
+			}
+			if (coop_ps_from)
+				coop_srv->AddMoneyToPlayer(coop_ps_from, -money);
+			else
+				pOurOwner->set_money(pOurOwner->get_money() - money, true);
+			if (coop_ps_to)
+				coop_srv->AddMoneyToPlayer(coop_ps_to, money);
+			else
+				pOtherOwner->set_money(pOtherOwner->get_money() + money, true);
+			return;
+		}
+	}
+
 	if (pOurOwner->get_money() - money < 0)
 	{
 		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,"Character does not have enought money");

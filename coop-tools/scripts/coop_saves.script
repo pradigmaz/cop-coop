@@ -390,12 +390,66 @@ local function vote_register()
 end
 -- ===== end of votel1 =====================================================================================================================================
 
+-- ===== COOP: npcmem1 ======================================================================================================================================
+-- The memory of the NPC scripts (trade shelves, barter, dialog progress, hunts: xr_logic pstor of db.actor) used to die with the BODY. In solo the hero lives for the whole
+-- game and his binder saves the table with the game (bind_stalker.actor_binder:save). In coop the player body is replaced at every death / reconnect and the mp_actor binder saves
+-- nothing, so the memory was lost on a new body and on every save/load (log test npcdiag1: the marker of the old body was gone after two body changes).
+-- Now the HOST keeps ONE table for the whole run: coop_actor.become_local() hands it to every new host body as its pstor, the world save carries it (m_data.coop_pstor).
+-- It belongs to the world of the host (the NPC logic runs on the host as the acting player), not to a nick: whoever hosts the save goes on with the same memory.
+-- pstor holds only number / string / boolean (xr_logic.pstor_store aborts on anything else); marshal stores them as they are.
+local pstor_host = {}
+
+function host_pstor() return pstor_host end
+
+local function pstor_keys()
+    local n = 0
+    for _ in pairs(pstor_host) do n = n + 1 end
+    return n
+end
+
+local function pstor_ok(k, v)
+    local t = type(v)
+    return type(k) == "string" and (t == "number" or t == "string" or t == "boolean")
+end
+
+-- called TWICE per save: idempotent, the copy is rebuilt every time
+local function on_save_pstor(root)
+    local ok, err = pcall(function()
+        root.coop_pstor = nil -- never keep a stale copy (m_data survives from the last load)
+        if alife() == nil or next(pstor_host) == nil then return end
+        local copy = {}
+        for k, v in pairs(pstor_host) do
+            if pstor_ok(k, v) then copy[k] = v end
+        end
+        root.coop_pstor = { format = 1, host = copy }
+        L("save_state: NPC memory, " .. tostring(pstor_keys()) .. " key(s) put into m_data")
+    end)
+    if not ok then L("ERROR in save_state (NPC memory): " .. tostring(err)) end
+end
+
+local function on_load_pstor(root)
+    local ok, err = pcall(function()
+        for k in pairs(pstor_host) do pstor_host[k] = nil end -- the SAME table object: a live body may already point at it
+        local c = root and root.coop_pstor
+        if type(c) ~= "table" or type(c.host) ~= "table" then return end
+        local put = 0
+        for k, v in pairs(c.host) do
+            if pstor_ok(k, v) then pstor_host[k] = v; put = put + 1 end
+        end
+        L("load_state: NPC memory, " .. tostring(put) .. " key(s) put back")
+    end)
+    if not ok then L("ERROR in load_state (NPC memory): " .. tostring(err)) end
+end
+-- ===== end of npcmem1 ======================================================================================================================================
+
 function on_game_start()
     if registered then return end
     registered = true
     pcall(vote_register) -- COOP: votel1
     RegisterScriptCallback("save_state", on_save_state)
     RegisterScriptCallback("load_state", on_load_state)
+    RegisterScriptCallback("save_state", on_save_pstor) -- COOP: npcmem1
+    RegisterScriptCallback("load_state", on_load_pstor) -- COOP: npcmem1
     L("script loaded")
 end
 
