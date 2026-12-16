@@ -13,6 +13,7 @@ private:
 	typedef UIGameMP inherited;
 protected:
 	CUITextWnd* m_stats;
+	SDrawStaticStruct* m_game_objective; // COOP: npcfix3 -- the active task shown while the Tab key is held (as CUIGameSP)
 public:
 	CUIGameFMP();
 	virtual ~CUIGameFMP();

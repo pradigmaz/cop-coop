@@ -490,6 +490,7 @@ function coop_actor_binder:become_local()
     pcall(coop_init_class_tables) -- COOP: client class tables
     -- COOP: M75a (edit 43). The solo hero binder owns the "item taken" callback, the mp actor had none, so encyclopedia articles never opened in coop. The local player of EVERY machine reports its pickups to coop_enc.script (the encyclopedia is shared by the group).
     pcall(function() self.object:set_callback(callback.on_item_take, self.coop_item_take, self) end)
+    pcall(function() self.object:set_callback(callback.task_state, self.task_callback, self) end) -- COOP: npcfix3 (news about the task, as in bind_stalker)
     pcall(function() coop_enc.on_local_actor() end)
     -- COOP: M22. The solo hero's binder sets callback.key_hold (bind_stalker), the mp actor never had it, so pf_focus_zoom (and other hold handlers) got no hold events.
     pcall(function()
@@ -638,6 +639,45 @@ function coop_actor_binder:coop_item_take(obj, previous_owner_id)
     if not ok and not self.enc_err then self.enc_err = true; coop_log("[coop-enc] item take error: " .. tostring(err)) end
 end
 
+-- COOP: npcfix3 -- the solo hero's binder (bind_stalker.script:509-537) puts the weapon away while the player talks / trades and inside a no-weapon zone. His binder does not run in coop,
+-- so the weapon stayed in the hands during a dialog. Same two flags, same calls, for the LOCAL player of this machine.
+local function coop_weapon_hide_step(self)
+    local ok, err = pcall(function()
+        if self.object:is_talking() then
+            if not self.weapon_hide_in_dialog then self.object:hide_weapon(); self.weapon_hide_in_dialog = true end
+        elseif self.weapon_hide_in_dialog then
+            self.object:restore_weapon(); self.weapon_hide_in_dialog = false
+        end
+        if bind_stalker.check_for_weapon_hide_by_zones() == true then
+            if not self.weapon_hide then self.object:hide_weapon(); self.weapon_hide = true end
+        elseif self.weapon_hide then
+            self.object:restore_weapon(); self.weapon_hide = false
+        end
+    end)
+    if not ok and not self.weapon_err_logged then
+        self.weapon_err_logged = true
+        coop_log("[coop] weapon hide error: " .. tostring(err))
+    end
+end
+
+-- COOP: npcfix3 -- the message about a new / completed task (journal and the screen) and the report of a finished task to Cord's task manager: the same as
+-- bind_stalker.actor_binder:task_callback of the solo hero, for the LOCAL player (db.actor of this machine). Registered in become_local.
+function coop_actor_binder:task_callback(_task, _state)
+    local ok, err = pcall(function()
+        if _state ~= task.fail then
+            if _state == task.completed then
+                news_manager.send_task(db.actor, "complete", _task)
+            else
+                news_manager.send_task(db.actor, "new", _task)
+            end
+        end
+        task_manager.task_callback(_task, _state)
+    end)
+    if not ok then
+        coop_log("[coop] task callback error: " .. tostring(err))
+    end
+end
+
 function coop_actor_binder:update(delta)
     object_binder.update(self, delta)
     if not self.is_local then
@@ -647,6 +687,7 @@ function coop_actor_binder:update(delta)
     end
     if not world_tick_seen then coop_weather_tick() end -- COOP: M40 (the engine world tick does it when active)
     coop_client_surge_tick() -- COOP: surge effects on the client (3a)
+    coop_weapon_hide_step(self) -- COOP: npcfix3 (weapon away during a dialog / in a no-weapon zone)
     pcall(function() coop_furn.tick() end) -- COOP: H4 furniture edit sync (furnpose1)
     pcall(function() coop_carsvc.tick() end) -- COOP: svc1 (S1) the service window of a client reads the state of the car from the host
     local eok, eerr = pcall(function() coop_enc.tick() end) -- COOP: M75a (edit 43), the shared encyclopedia (work is throttled inside)

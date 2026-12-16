@@ -877,6 +877,11 @@ extern void coop_rec_tick(); // COOP: rec3
 void game_sv_freemp::Update()
 {
 	inherited::Update();
+	// COOP: npcfix3 -- the shared story also lives in the info registry of the A-Life hero (entity 0), see coop_alife_story_info(); after a load it is copied there once the A-Life is ready
+	{
+		extern void coop_world_infos_mirror_tick();
+		coop_world_infos_mirror_tick();
+	}
 	if (Phase() == GAME_PHASE_INPROGRESS)
 		coop_rec_tick(); // COOP: rec3 -- keeps the records of the players fresh (one player per step)
 	// COOP: votel1 -- once a second the Lua side checks the autosave timer and the 5 s countdown of a won vote (coop_saves.autosave_tick). Host only (this is the server loop), the world is running.
@@ -1243,6 +1248,8 @@ bool coop_alife_ghost_blocked(const CSE_ALifeDynamicObject* obj)
 // server entity, client_data inside it carries the exact place), for a weapon also u16 magazine and u16 chamber rounds (the spawn record has no chamber, see rt2).
 // COOP: nest1 -- layout v2 = v1 plus, right after the source id of every item, u16 parent = source id of the item that HOLDS it (0xffff = carried by the player
 // directly). The items inside an item follow it (depth-first). Records of v1 are still read (all parents = 0xffff).
+extern void coop_alife_story_info(LPCSTR info, bool add); // COOP: npcfix2 (alife_simulator_script.cpp): the shared story is also the info registry of the A-Life hero
+
 namespace coop_prec
 {
     static const u32 MAGIC = 0x31525043; // "CPR1"
@@ -2159,6 +2166,7 @@ namespace coop_prec
     }
     static bool g_wi_busy = false; // our own transfers must not come back into the set
     static u32 g_wi_logged = 0;
+    static bool g_wi_mirrored = false; // COOP: npcfix3 -- the shared story was copied into the A-Life hero (entity 0) since the last load / new game
 
     struct wi_scan
     {
@@ -2205,6 +2213,7 @@ namespace coop_prec
             v.erase(v.begin() + at);
             Msg("* [coop-worldinfo] - %s (actor id=%u; %u left)", info.c_str(), (u32)who->ID(), (u32)v.size());
         }
+        coop_alife_story_info(info.c_str(), add); // COOP: npcfix2 -- has_alife_info() of Cord's logic reads entity 0, the dialogs write the player body
         if (!Level().Server)
             return;
         wi_scan s;
@@ -2255,6 +2264,7 @@ namespace coop_prec
     {
         world_infos().clear();
         g_wi_logged = 0;
+        g_wi_mirrored = false; // COOP: npcfix3
         xrCriticalSectionGuard guard(wi_cs());
         wi_jobs().clear();
     }
@@ -3656,7 +3666,24 @@ void coop_world_infos_put(LPCSTR text)
         else
             cur += *p;
     }
+    coop_prec::g_wi_mirrored = false; // COOP: npcfix3 -- the A-Life does not exist yet while a save is read: coop_world_infos_mirror_tick() copies the story into entity 0 once it is ready
     Msg("* [coop-worldinfo] %u info portion(s) of the shared story were loaded from the save", (u32)v.size());
+}
+
+// COOP: npcfix3 -- server tick (host): copies the shared story into the info registry of the A-Life hero (entity 0, read by has_alife_info() of Cord's logic) ONCE after a load / new
+// game, as soon as the A-Life is ready. coop_world_infos_put() runs while the save is read, before the A-Life exists, and an info the body already knows never reaches wi_changed again.
+void coop_world_infos_mirror_tick()
+{
+    if (coop_prec::g_wi_mirrored)
+        return;
+    if (!ai().get_alife() || !ai().alife().initialized())
+        return;
+    coop_prec::g_wi_mirrored = true;
+    xr_vector<shared_str>& v = coop_prec::world_infos();
+    for (u32 i = 0; i < v.size(); ++i)
+        coop_alife_story_info(v[i].c_str(), true);
+    if (!v.empty())
+        Msg("* [coop-worldinfo] %u info portion(s) of the shared story were put into the A-Life hero (entity 0)", (u32)v.size());
 }
 
 // COOP: corpse2 -- the corpses of the world as ONE binary string for the save (host only); false = none

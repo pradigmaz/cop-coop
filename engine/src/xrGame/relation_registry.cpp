@@ -6,6 +6,7 @@
 #include "StdAfx.h"
 #include "relation_registry.h"
 #include "alife_registry_wrappers.h"
+#include "xrServer.h" // COOP: npcfix2 (ForceSetGoodwill finds a player body through the server)
 
 #include "character_community.h"
 #include "character_reputation.h"
@@ -161,6 +162,14 @@ void RELATION_REGISTRY::ForceSetGoodwill 	(u16 from, u16 to, CHARACTER_GOODWILL 
 
 	CSE_ALifeTraderAbstract* from_obj	= smart_cast<CSE_ALifeTraderAbstract*>(ai().alife().objects().object(from));
 	CSE_ALifeTraderAbstract* to_obj		= smart_cast<CSE_ALifeTraderAbstract*>(ai().alife().objects().object(to));
+	// COOP: npcfix2 -- a player body is a server entity (xrServer) but not an A-Life object, so the goodwill NPC -> player was never set ("cannot convert obj to CSE_ALifeTraderAbstract").
+	if (!IsGameTypeSingle())
+	{
+		if (!from_obj)
+			from_obj = smart_cast<CSE_ALifeTraderAbstract*>(ai().alife().server().ID_to_entity(from));
+		if (!to_obj)
+			to_obj = smart_cast<CSE_ALifeTraderAbstract*>(ai().alife().server().ID_to_entity(to));
+	}
 	
 	if (!from_obj||!to_obj){
 		ai().script_engine().script_log		(ScriptStorage::eLuaMessageTypeError,"RELATION_REGISTRY::ForceSetGoodwill  : cannot convert obj to CSE_ALifeTraderAbstract!");

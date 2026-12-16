@@ -511,6 +511,27 @@ void AlifeRemoveInfo(const CALifeSimulator *alife, const ALife::_OBJECT_ID &id, 
 	known_info->erase(std::find_if(known_info->begin(), known_info->end(), CFindByIDPred(info_id)),known_info->end());
 }
 
+// COOP: npcfix2 -- the shared story of the coop world is ALSO the info registry of the A-Life hero (entity 0): Cord's scripts read the story through has_alife_info() =
+// alife():has_info(0, ...), while dialogs and logic effects write it into the registry of the player body. Called by game_sv_freemp.cpp (wi_changed / coop_world_infos_put).
+void coop_alife_story_info(LPCSTR info, bool add)
+{
+	CALifeSimulator* sim = ai().get_alife();
+	if (!sim || !info || !*info)
+		return;
+	const ALife::_OBJECT_ID hero = 0;
+	if (add)
+	{
+		AlifeGiveInfo(sim, hero, info); // creates the registry entry of the offline hero on demand (coop)
+		return;
+	}
+	KNOWN_INFO_VECTOR* known_info = sim->registry().get<CInfoPortionRegistry>().object(hero, true);
+	if (!known_info)
+		return;
+	KNOWN_INFO_VECTOR::iterator it = std::find_if(known_info->begin(), known_info->end(), CFindByIDPred(info));
+	if (it != known_info->end())
+		known_info->erase(it); // exactly this entry (AlifeRemoveInfo above erases to the END of the list)
+}
+
 void teleport_object(CALifeSimulator* alife, ALife::_OBJECT_ID id, GameGraph::_GRAPH_ID game_vertex_id, u32 level_vertex_id, const Fvector& position)
 {
 	alife->teleport_object(id, game_vertex_id, level_vertex_id, position);
