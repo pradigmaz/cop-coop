@@ -41,6 +41,8 @@
 #   50   Esc menu of the coop HOST: Load button (menu_main_mm_host in ui_mm_main*.xml, 5th hover zone, ui_main_menu.script; the window is ui_coop_load.script, comes with the pack)
 #   51   Esc menu of the coop HOST = the solo pause menu (Lua buttons, group gaps, Load before Save; Save/Load open the coop windows); the solo Save window does not list savedgames\coop (ui_main_menu.script, ui_save_dialog.script)
 #   52   pf_dynamic_stashes.script: the metal detector (hand_radio) works for a CLIENT (the client asks the host, the host opens the nearest stash within 3 m for that player; coop_net.script detreq/detbox)
+#   53   lz_pda_hacking.script: guard alife() == nil on a coop client (client fallbacks in actor_owns_item / actual_item_section / scan_reflash_inventory, safe returns in server-only helpers)
+#   54   pf_winter_melt.script: guard alife() == nil on a coop client in initialize(), discover(), and update()
 #   (13-15 patch one file in a chain; a file already at edit 14 or later is recognised, see Plan-LiteralChain)
 #
 # Usage (PowerShell):
@@ -6524,6 +6526,192 @@ end
 '@
 $n = $n.Replace("`r`n", "`n")
 Plan-LiteralMulti $files52 'pf_dynamic_stashes.script: detector request / answer functions (edit 52)' 'function coop_on_detector_request(actor_id)' $o $n
+
+# ---- Edit 53 (pda_hack_alife): guard alife() == nil on a coop client in lz_pda_hacking.script.
+$files53 = @((Join-Path $GameDir 'ixr_addons\zz_main\scripts\lz_pda_hacking.script'),(Join-Path $GameDir 'gamedata\scripts\lz_pda_hacking.script'))
+
+$o = @'
+local function actor_owns_item(item)
+	if not item or not db.actor then return false end
+	local object = alife():object(item:id(), true)
+	return object ~= nil and tonumber(object.parent_id) == db.actor:id()
+end
+
+local function actual_item_section(item)
+	if not item then return nil end
+	local object = alife():object(item:id(), true)
+	return object and object:section_name() or item:section()
+end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+local function actor_owns_item(item)
+	if not item or not db.actor then return false end
+	if alife() == nil then -- COOP: pda_hack_alife client fallback
+		local parent = item:parent()
+		return parent ~= nil and parent:id() == db.actor:id()
+	end
+	local object = alife():object(item:id(), true)
+	return object ~= nil and tonumber(object.parent_id) == db.actor:id()
+end
+
+local function actual_item_section(item)
+	if not item then return nil end
+	if alife() == nil then return item:section() end -- COOP: pda_hack_alife client fallback
+	local object = alife():object(item:id(), true)
+	return object and object:section_name() or item:section()
+end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $files53 'lz_pda_hacking.script: actor_owns_item & actual_item_section client fallbacks (edit 53)' '-- COOP: pda_hack_alife client fallback' $o $n
+
+$o = @'
+local function replace_actor_item(id, section)
+	if not db.actor or not system_ini():section_exist(section) then return false end
+	local old = alife():object(tonumber(id), true)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+local function replace_actor_item(id, section)
+	if not db.actor or alife() == nil or not system_ini():section_exist(section) then return false end -- COOP: pda_hack_alife_replace
+	local old = alife():object(tonumber(id), true)
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $files53 'lz_pda_hacking.script: replace_actor_item alife guard (edit 53)' '-- COOP: pda_hack_alife_replace' $o $n
+
+$o = @'
+	local item_id = item:id()
+	local server_item = alife():object(item_id, true)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+	local item_id = item:id()
+	if alife() == nil then -- COOP: pda_hack_alife_usb
+		message("lz_ph_usb_install_failed")
+		return false
+	end
+	local server_item = alife():object(item_id, true)
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $files53 'lz_pda_hacking.script: USB install alife guard (edit 53)' '-- COOP: pda_hack_alife_usb' $o $n
+
+$o = @'
+			usb_install_pending = false
+			if not db.actor then return end
+			local current = alife():object(item_id, true)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+			usb_install_pending = false
+			if not db.actor or alife() == nil then return end -- COOP: pda_hack_alife_usb_cb
+			local current = alife():object(item_id, true)
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $files53 'lz_pda_hacking.script: USB install callback alife guard (edit 53)' '-- COOP: pda_hack_alife_usb_cb' $o $n
+
+$o = @'
+	local server_actor = db.actor and alife():object(db.actor:id(), true) or nil
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+	local server_actor = (db.actor and alife() ~= nil) and alife():object(db.actor:id(), true) or nil -- COOP: pda_hack_alife_scan
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $files53 'lz_pda_hacking.script: scan_reflash_inventory alife guard (edit 53)' '-- COOP: pda_hack_alife_scan' $o $n
+
+$o = @'
+local function find_actor_item(id, section)
+	if not db.actor then return nil end
+	local object = alife():object(tonumber(id), true)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+local function find_actor_item(id, section)
+	if not db.actor or alife() == nil then return nil end -- COOP: pda_hack_alife_find
+	local object = alife():object(tonumber(id), true)
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $files53 'lz_pda_hacking.script: find_actor_item alife guard (edit 53)' '-- COOP: pda_hack_alife_find' $o $n
+
+$o = @'
+	local found = scan_reflash_inventory()
+	local target = failed_section and found[failed_section] or nil
+	local server_module = alife():object(module:id(), true)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+	local found = scan_reflash_inventory()
+	local target = failed_section and found[failed_section] or nil
+	if alife() == nil then -- COOP: pda_hack_alife_reflash
+		message("lz_ph_reflash_no_target")
+		return false
+	end
+	local server_module = alife():object(module:id(), true)
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $files53 'lz_pda_hacking.script: use_reflash_section alife guard (edit 53)' '-- COOP: pda_hack_alife_reflash' $o $n
+
+$o = @'
+local function open_hacking_dialog(request, pda_id, pda_section, usb)
+	if request ~= open_request then return end
+	local server_pda = alife():object(pda_id, true)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+local function open_hacking_dialog(request, pda_id, pda_section, usb)
+	if request ~= open_request then return end
+	if alife() == nil then -- COOP: pda_hack_alife_open
+		message("lz_ph_open_failed")
+		return
+	end
+	local server_pda = alife():object(pda_id, true)
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $files53 'lz_pda_hacking.script: open_hacking_dialog alife guard (edit 53)' '-- COOP: pda_hack_alife_open' $o $n
+
+# ---- Edit 54 (winter_melt_alife): guard alife() == nil on a coop client in pf_winter_melt.script.
+$files54 = @((Join-Path $GameDir 'ixr_addons\~winter\scripts\pf_winter_melt.script'),(Join-Path $GameDir 'gamedata\scripts\pf_winter_melt.script'))
+
+$o = @'
+    -- One snapshot per load, never a full ALife traversal in the update loop.
+    local ini=system_ini()
+    for _,server in alife():objects() do
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    -- One snapshot per load, never a full ALife traversal in the update loop.
+    if alife() == nil then return end -- COOP: winter_melt_alife_init
+    local ini=system_ini()
+    for _,server in alife():objects() do
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $files54 'pf_winter_melt.script: initialize() alife guard (edit 54)' '-- COOP: winter_melt_alife_init' $o $n
+
+$o = @'
+local function discover(position,now)
+    state.next_scan=now+750
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+local function discover(position,now)
+    if alife() == nil then return end -- COOP: winter_melt_alife_discover
+    state.next_scan=now+750
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $files54 'pf_winter_melt.script: discover() alife guard (edit 54)' '-- COOP: winter_melt_alife_discover' $o $n
+
+$o = @'
+function update(actor,options,position,precipitation,now,surface_allows_melt)
+    if level.name()~="pripyat_full" then reset();return end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+function update(actor,options,position,precipitation,now,surface_allows_melt)
+    if level.name()~="pripyat_full" then reset();return end
+    if alife() == nil then return end -- COOP: winter_melt_alife_update
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $files54 'pf_winter_melt.script: update() alife guard (edit 54)' '-- COOP: winter_melt_alife_update' $o $n
 
 Write-Host ''
 if ($problems -gt 0) {
