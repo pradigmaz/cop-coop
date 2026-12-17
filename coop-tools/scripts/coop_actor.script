@@ -84,6 +84,95 @@ local function coop_guard_sound()
     end)
 end
 
+-- COOP: sound2 -- the sounds of the PDA messages on a CLIENT. xr_sound plays them through one queue slot of the actor: a message that comes while the slot is busy
+-- (or in the 1 s pause after a sound) is silent, and a failed callback (no db.storage on a client) leaves the slot busy for ever. A client plays these three sounds itself,
+-- at once, one sound per message (two messages within 0.4 s give one sound). The host is not touched.
+local pda_snd_done, pda_snd_last = false, -100000
+local pda_snd_hold = {}
+local PDA_SOUNDS = { pda_tips = true, pda_task = true, pda_news = true }
+local function coop_guard_pda_sounds()
+    if pda_snd_done then return end
+    pda_snd_done = true
+    pcall(function()
+        local orig = xr_sound.set_sound_play
+        xr_sound.set_sound_play = function(npc_id, sound, faction, point)
+            if alife() ~= nil or not PDA_SOUNDS[sound] or db.actor == nil or npc_id ~= db.actor:id() then
+                return orig(npc_id, sound, faction, point)
+            end
+            local played = false
+            local ok, err = pcall(function()
+                local now = time_global()
+                local th = sound_theme.theme and sound_theme.theme[sound]
+                if now - pda_snd_last < 400 then played = true; return end
+                local list = th and th.sound
+                if list == nil or #list == 0 then return end
+                local so = sound_object(list[math.random(1, #list)])
+                so.volume = 0.8
+                so:play_at_pos(db.actor, vector():set(0, 0, 0), 0, sound_object.s2d)
+                so.volume = 0.8
+                pda_snd_last = now
+                pda_snd_hold[#pda_snd_hold + 1] = so -- keep a reference so the sound is not collected while it plays
+                if #pda_snd_hold > 6 then table.remove(pda_snd_hold, 1) end
+                played = true
+            end)
+            if not ok then coop_log("[coop-sound] PDA sound failed (the old way is used): " .. tostring(err)) end
+            if played then return nil end
+            return orig(npc_id, sound, faction, point)
+        end
+    end)
+end
+
+-- COOP: meet1 -- the story object "actor" does not exist in coop: the solo hero is offline, get_story_object("actor") is nil (checked with coop_npcdiag.guide: story_actor=nil).
+-- An NPC with close_victim / far_victim = actor (the guide of the checkpoint, the Monolith guardian) got NO look target in xr_meet: its sight fell back to "danger",
+-- the body did not turn to the player and the legs played the turn animation on the spot ("stepping in place", the NPC looked at the barrier from time to time).
+-- Inside Cmeet_manager:update_state (and only there) "actor" is the nearest ALIVE player to the NPC (the solo rule: the hero). get_story_object is the original everywhere else.
+local meet_done, meet_err_logged, meet_used_logged = false, false, false
+local function coop_nearest_player(npc)
+    local best, best_d = nil, 1e9
+    pcall(function()
+        local np = npc:position()
+        for _, po in pairs(players()) do
+            if po:alive() then
+                local d = po:position():distance_to(np)
+                if d < best_d then best, best_d = po, d end
+            end
+        end
+    end)
+    return best
+end
+local function coop_guard_meet()
+    if meet_done then return end
+    local ok, err = pcall(function()
+        local cls = xr_meet.Cmeet_manager
+        local orig = cls.update_state
+        if orig == nil then return end
+        cls.update_state = function(self)
+            if alife() == nil then return orig(self) end
+            local gso = get_story_object
+            _G.get_story_object = function(id)
+                local o = gso(id)
+                if o == nil and id == "actor" then
+                    o = coop_nearest_player(self.npc) or db.actor
+                    if not meet_used_logged then
+                        meet_used_logged = true
+                        pcall(function() coop_log("[coop-meet] first use: the look target of " .. tostring(self.npc:name()) .. " is the player " .. tostring(o and o:id())) end)
+                    end
+                end
+                return o
+            end
+            local ok2, err2 = pcall(orig, self)
+            _G.get_story_object = gso
+            if not ok2 then error(err2, 0) end
+        end
+        meet_done = true
+        coop_log("[coop-meet] Cmeet_manager:update_state wrapped: the story object 'actor' is the nearest alive player")
+    end)
+    if not ok and not meet_err_logged then
+        meet_err_logged = true
+        coop_log("[coop-meet] NOT installed: " .. tostring(err))
+    end
+end
+
 -- COOP: the surge disables input before it kills the actor and nothing enables it again (solo reloads a save). Restore it.
 local function coop_restore_input(why)
     pcall(level.enable_input)
@@ -423,6 +512,8 @@ function init(obj)
     coop_install_eq(obj)
     coop_guard_del_obj()
     coop_guard_sound() -- COOP: surge fix
+    coop_guard_pda_sounds() -- COOP: sound2 (the PDA sounds of a client)
+    coop_guard_meet() -- COOP: meet1 (look target of the meet scheme)
     coop_guard_watch() -- COOP: watch after reconnect
     coop_guard_pda_tabs() -- COOP: PDA tab errors must not crash the client
     coop_guard_engine_key() -- COOP: fix1 (B3)
@@ -586,6 +677,8 @@ local host_init_done = false
 local function coop_host_tick()
     pcall(pf_dynamic_stashes.update)
     pcall(coop_dev_guide_switch) -- COOP-TEMP-GUIDE: dev switch (off unless the switch file exists)
+    pcall(function() coop_talk.host_tick() end) -- COOP: talk1 (the shared dialog with a story NPC: patches the Guide actions, heartbeat, end conditions)
+    pcall(function() coop_task.host_tick() end) -- COOP: tasks1 (the tasks of the host are common: the changes and the full list go to the clients)
     local hero_online = true -- if the check fails we assume the hero is online (his own loop runs, ours must not)
     pcall(function() hero_online = (level.object_by_id(0) ~= nil) end)
     if not hero_online then pcall(function() coop_sim.ensure() end) end -- COOP: sim hunters: the hero target follows the nearest alive player (host only, hero offline)
@@ -663,6 +756,9 @@ end
 -- COOP: npcfix3 -- the message about a new / completed task (journal and the screen) and the report of a finished task to Cord's task manager: the same as
 -- bind_stalker.actor_binder:task_callback of the solo hero, for the LOCAL player (db.actor of this machine). Registered in become_local.
 function coop_actor_binder:task_callback(_task, _state)
+    pcall(function() coop_task.host_changed() end) -- COOP: tasks1 (host: the task list changed, send it to the clients at once)
+    local qok, quiet = pcall(function() return coop_task.quiet_now() end)
+    if qok and quiet then return end -- COOP: tasks1 (a task made by the mirror for a late joiner / new body: no news, no counter)
     local ok, err = pcall(function()
         if _state ~= task.fail then
             if _state == task.completed then
@@ -689,6 +785,22 @@ function coop_actor_binder:update(delta)
     coop_client_surge_tick() -- COOP: surge effects on the client (3a)
     coop_weapon_hide_step(self) -- COOP: npcfix3 (weapon away during a dialog / in a no-weapon zone)
     pcall(function() coop_furn.tick() end) -- COOP: H4 furniture edit sync (furnpose1)
+    pcall(function() coop_talk.client_tick() end) -- COOP: talk1 (loads the script that listens to the shared dialog of the host)
+    pcall(function() coop_task.client_tick() end) -- COOP: tasks1 (a client makes the tasks of the host, with the map marks; the host does nothing here)
+    if alife() == nil then -- COOP: talk3 (a client: the sound queue of the news. xr_sound.update calls the theme callback, it reads db.storage of the actor, a client has none: the callback fails, the queue entry stays and NO later sound plays. We finish the sound ourselves and always free the queue)
+        pcall(function()
+            local aid = self.object:id()
+            local snd = xr_sound.sound_table[aid]
+            if snd ~= nil and not snd:is_playing(aid) then
+                local cok, cerr = pcall(function() snd:callback(aid) end)
+                if not cok and not self.snd_cb_err then
+                    self.snd_cb_err = true
+                    coop_log("[coop-sound] the sound callback of the client failed (ignored, the queue is freed): " .. tostring(cerr))
+                end
+                xr_sound.sound_table[aid] = nil
+            end
+        end)
+    end
     pcall(function() coop_carsvc.tick() end) -- COOP: svc1 (S1) the service window of a client reads the state of the car from the host
     local eok, eerr = pcall(function() coop_enc.tick() end) -- COOP: M75a (edit 43), the shared encyclopedia (work is throttled inside)
     if not eok and not self.enc_tick_err then self.enc_tick_err = true; coop_log("[coop-enc] tick error: " .. tostring(eerr)) end

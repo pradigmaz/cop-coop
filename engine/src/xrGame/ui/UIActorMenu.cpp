@@ -243,7 +243,7 @@ void CUIActorMenu::SetMenuMode(EMenuMode mode)
 		CurModeToScript();
 	}//if
 
-	if ( m_pActorInvOwner )
+	if ( m_pActorInvOwner && Actor() ) // COOP: talk4 (a dead actor behind m_pActorInvOwner)
 	{
 		UpdateOutfit();
 		UpdateActor();
@@ -296,6 +296,8 @@ void CUIActorMenu::Update()
 {	
 	{ // all mode
 		m_last_time = Device.dwTimeGlobal;
+		if (!Actor() || !m_pActorInvOwner) // COOP: talk3 -- the connection closed (the host left) while this window was open: the actor is gone, nothing to update (fatal in UpdateActorInfo)
+			return;
 		m_ActorStateInfo->UpdateActorInfo( m_pActorInvOwner );
 
 		if (!IsGameTypeSingle())
@@ -1070,6 +1072,8 @@ bool CUIActorMenu::CanSetItemToList(PIItem item, CUIDragDropListEx* l, u16& ret_
 }
 void CUIActorMenu::UpdateConditionProgressBars()
 {
+	if (!m_pActorInvOwner || !Actor()) // COOP: talk4 -- the connection closed (the host left) with this window open: the actor is gone (SetMenuMode(mmUndefined) from net_Stop -> HideShownDialogs)
+		return;
 	for (u8 i = 1; i <= m_slot_count; ++i)
 	{
 		PIItem itm = m_pActorInvOwner->inventory().ItemFromSlot(i);

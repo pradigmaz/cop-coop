@@ -70,6 +70,12 @@ public:
 	void				AddQuestion				(const shared_str& text, const shared_str& id, int number, SPhraseInfo phInfo);
 	void				AddAnswer				(const shared_str& text, LPCSTR SpeakerName);
 	bool				b_disable_break;
+	// COOP: talk2 -- the mirror of the talk window of the host on a client: the same window, no choices, the lines come from Lua (coop_talk_line)
+	bool				m_coop_mirror;
+	u16					m_coop_host_id;
+	void				CoopMirrorLine			(LPCSTR speaker, LPCSTR text, bool i_am);
+	void				CoopMirrorIconed		(LPCSTR caption, LPCSTR text, LPCSTR texture_name, LPCSTR templ_name); // COOP: talk3
+	float				CoopFovScale			(); // COOP: talk3 (0 = no scaling)
 	CUITalkDialogWnd*	UITalkDialogWnd;
 protected:
 

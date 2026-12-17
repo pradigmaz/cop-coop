@@ -25,6 +25,11 @@
 
 BOOL EnableTalkDof = true;
 
+// COOP: talk1 -- Lua hooks (level_script.cpp)
+extern void coop_talk_host_line(LPCSTR speaker, LPCSTR text, bool i_am);
+extern void coop_talk_host_iconed(LPCSTR caption, LPCSTR text, LPCSTR texture_name, LPCSTR templ_name); // COOP: talk3
+extern void coop_talk_host_end();
+
 CUITalkWnd::CUITalkWnd()
 {
 	m_pActor				= nullptr;
@@ -47,6 +52,8 @@ CUITalkWnd::CUITalkWnd()
 	InitTalkWnd				();
 	m_bNeedToUpdateQuestions = false;
 	b_disable_break			= false;
+	m_coop_mirror			= false; // COOP: talk2
+	m_coop_host_id			= 0;
 }
 
 CUITalkWnd::~CUITalkWnd()
@@ -72,6 +79,30 @@ void CUITalkWnd::InitTalkDialog()
 		return;
 	}
 
+	if (m_coop_mirror) // COOP: talk2 -- the mirror: both characters, an empty log, no dialog manager, no choices
+	{
+		CInventoryOwner* coop_host_io = nullptr;
+		if (g_pGameLevel && m_coop_host_id)
+		{
+			if (CObject* coop_ho = Level().Objects.net_Find(m_coop_host_id))
+				coop_host_io = smart_cast<CInventoryOwner*>(coop_ho);
+		}
+		m_pOurInvOwner = m_pActor->cast_inventory_owner();
+		m_pOthersInvOwner = m_pActor->GetTalkPartner();
+		m_pOurDialogManager = m_pOurInvOwner->cast_phrase_dialog_manager();
+		m_pOthersDialogManager = m_pOthersInvOwner->cast_phrase_dialog_manager();
+		m_pCurrentDialog.reset();
+		UITalkDialogWnd->UICharacterInfoLeft.InitCharacter(coop_host_io ? coop_host_io : m_pOurInvOwner); // the host speaks: its portrait on the left
+		UITalkDialogWnd->UICharacterInfoRight.InitCharacter(m_pOthersInvOwner);
+		UITalkDialogWnd->ClearAll();
+		UITalkDialogWnd->ClearQuestions();
+		m_bNeedToUpdateQuestions = false;
+		UITalkDialogWnd->mechanic_mode = false;
+		UITalkDialogWnd->SetOsoznanieMode(false);
+		UITalkDialogWnd->Show();
+		UITalkDialogWnd->UpdateButtonsLayout(true, false);
+		return;
+	}
 	m_pOurInvOwner = m_pActor->cast_inventory_owner();
 	m_pOthersInvOwner = m_pActor->GetTalkPartner();
 
@@ -248,7 +279,7 @@ void CUITalkWnd::Update()
 
 	inherited::Update();
 	UpdateCameraDirection(m_pOthersInvOwner->cast_game_object(), m_pOthersInvOwner->GetFocusingOnNpc());
-	UITalkDialogWnd->UpdateButtonsLayout(b_disable_break, m_pOthersInvOwner->IsTradeEnabled());
+	UITalkDialogWnd->UpdateButtonsLayout(b_disable_break, m_pOthersInvOwner->IsTradeEnabled() && !m_coop_mirror); // COOP: talk2 (no trade in the mirror)
 
 	if (playing_sound())
 	{
@@ -286,6 +317,9 @@ void CUITalkWnd::Show(bool status)
 		StopSnd						();
 		UITalkDialogWnd->Hide		();
 
+		if (!IsGameTypeSingle() && OnServer()) // COOP: talk1 -- the talk window of the host closed: the shared dialog is over
+			coop_talk_host_end();
+
 		if(m_pActor)
 		{
 			if (m_pOthersInvOwner->GetFocusingOnNpc())
@@ -318,6 +352,7 @@ void  CUITalkWnd::ToTopicMode		()
 
 void CUITalkWnd::AskQuestion()
 {
+	if (m_coop_mirror) return; // COOP: talk2
 	if(m_bNeedToUpdateQuestions) return;//quick dblclick:(
 	shared_str					phrase_id;
 
@@ -374,6 +409,8 @@ void CUITalkWnd::AddAnswer(const shared_str& text, LPCSTR SpeakerName)
 	PlaySnd			(text.c_str());
 
 	bool i_am = (0 == xr_strcmp(SpeakerName, m_pOurInvOwner->Name()));
+	if (!IsGameTypeSingle() && OnServer()) // COOP: talk1 -- the host: every line of the dialog goes to Lua (it sends it to the players who listen)
+		coop_talk_host_line(SpeakerName, *g_pStringTable->translate(text), i_am);
 	UITalkDialogWnd->AddAnswer(SpeakerName,*g_pStringTable->translate(text),i_am);
 }
 
@@ -402,6 +439,8 @@ void CUITalkWnd::SwitchToUpgrade()
 bool CUITalkWnd::OnKeyboardAction(int dik, EUIMessages keyboard_action)
 {
 
+	if (m_coop_mirror && keyboard_action == WINDOW_KEY_PRESSED && (is_binded(kUSE, dik) || is_binded(kQUIT, dik) || is_binded(kSPRINT_TOGGLE, dik)))
+		return true; // COOP: talk2 -- the mirror cannot be closed, and it must not switch to trade
 	if (keyboard_action==WINDOW_KEY_PRESSED)
 	{
 		if(is_binded(kUSE, dik) || is_binded(kQUIT, dik))
@@ -480,6 +519,8 @@ void CUITalkWnd::StopSnd()
 
 void CUITalkWnd::AddIconedMessage(LPCSTR caption, LPCSTR text, LPCSTR texture_name, LPCSTR templ_name)
 {
+	if (!IsGameTypeSingle() && OnServer() && !m_coop_mirror) // COOP: talk3 -- the host: the line "item received" etc. goes to the players who listen
+		coop_talk_host_iconed(caption, text, texture_name, templ_name);
 	UITalkDialogWnd->AddIconedAnswer(caption, text, texture_name, templ_name);
 }
 
@@ -490,4 +531,200 @@ void CUITalkWnd::StopTalk()
 
 void CUITalkWnd::Stop()
 {
+}
+
+// ---- COOP: talk2 -- the MIRROR of the talk window on a client: the host talks to a story NPC, this machine shows the same window without the choices ----
+// The actor and the NPC copy are both set "talking" (otherwise UpdateInventoryOwner ends it at once; it also blocks the input and the movement), then the normal talk window
+// is shown in the mirror mode (CUITalkWnd::m_coop_mirror): the FOV scale, the blur, the camera on the head of the NPC and the lock of the mouse look are the window's own.
+// The lines come from Lua as plain translated strings (coop_talk_line). Esc is ignored (Level_input.cpp), the window closes with the end message of the host.
+namespace
+{
+	bool		g_cw_on = false;
+	u16			g_cw_npc = 0;
+	u16			g_cw_host = 0;
+	u32			g_cw_ping = 0;
+	const u32	COOP_WATCH_TIMEOUT = 8000; // ms without a heartbeat of the host: the dialog is over (the host crashed / the end message was lost)
+}
+
+bool coop_talk_watch_active()
+{
+	return g_cw_on;
+}
+
+// the id of the host's player object (the left portrait of the window); set by Lua before coop_talk_watch_begin
+void coop_talk_set_host(u16 host_id)
+{
+	g_cw_host = host_id;
+}
+
+// the minimal clean-up: touches no objects (the level may be going away)
+void coop_talk_watch_abandon()
+{
+	g_cw_on = false;
+}
+
+void coop_talk_watch_end()
+{
+	if (!g_cw_on)
+		return;
+	const u16 npc_id = g_cw_npc;
+	g_cw_on = false;
+	if (!g_pGameLevel)
+		return;
+	if (CUIGameCustom* ui = CurrentGameUI())
+	{
+		if (CUITalkWnd* w = ui->TalkMenu)
+		{
+			if (w->m_coop_mirror && w->IsShown())
+				w->HideDialog(); // Show(false): the FOV and the blur come back, the actor stops talking
+			w->m_coop_mirror = false;
+		}
+	}
+	if (CActor* actor = Actor())
+	{
+		if (actor->IsTalking())
+			actor->StopTalk();
+	}
+	if (CObject* o = Level().Objects.net_Find(npc_id))
+	{
+		if (CInventoryOwner* io = smart_cast<CInventoryOwner*>(o))
+		{
+			if (io->IsTalking())
+				io->StopTalk();
+		}
+	}
+}
+
+bool coop_talk_watch_begin(u16 npc_id)
+{
+	if (IsGameTypeSingle() || OnServer() || !g_pGameLevel)
+		return false;
+	CActor* actor = Actor();
+	CUIGameCustom* ui = CurrentGameUI();
+	if (!actor || !actor->g_Alive() || actor->IsTalking() || !ui || !ui->TalkMenu)
+		return false;
+	CObject* o = Level().Objects.net_Find(npc_id);
+	if (!o)
+		return false;
+	CInventoryOwner* npc = smart_cast<CInventoryOwner*>(o);
+	CEntityAlive* npc_alive = smart_cast<CEntityAlive*>(o);
+	if (!npc || !npc_alive || !npc_alive->g_Alive())
+		return false;
+
+	if (g_cw_on)
+		coop_talk_watch_end();
+
+	ui->HideShownDialogs(); // the inventory / the PDA of this player close: the talk window takes the input
+	actor->StartTalk(npc);
+	npc->StartTalk(actor);
+
+	g_cw_on = true;
+	g_cw_npc = npc_id;
+	g_cw_ping = Device.dwTimeGlobal;
+
+	CUITalkWnd* w = ui->TalkMenu;
+	w->m_coop_mirror = true;
+	w->m_coop_host_id = g_cw_host;
+	ui->StartTalk(true); // b_disable_break = true, ShowDialog(true) -> Show(true) -> InitTalkDialog (mirror branch)
+	if (!w->IsShown())
+	{
+		// another window kept the input: no mirror, give the talk state back
+		w->m_coop_mirror = false;
+		g_cw_on = false;
+		if (actor->IsTalking())
+			actor->StopTalk();
+		if (npc->IsTalking())
+			npc->StopTalk();
+		return false;
+	}
+	return true;
+}
+
+// a heartbeat of the host arrived
+void coop_talk_watch_ping()
+{
+	g_cw_ping = Device.dwTimeGlobal;
+}
+
+// one line of the dialog (the speaker and the text, both already translated by the host; i_am = the line of the host's player)
+void coop_talk_mirror_line(LPCSTR speaker, LPCSTR text, bool i_am)
+{
+	g_cw_ping = Device.dwTimeGlobal;
+	if (!g_cw_on || !g_pGameLevel)
+		return;
+	if (CUIGameCustom* ui = CurrentGameUI())
+	{
+		if (ui->TalkMenu && ui->TalkMenu->m_coop_mirror && ui->TalkMenu->IsShown())
+			ui->TalkMenu->CoopMirrorLine(speaker, text, i_am);
+	}
+}
+
+void CUITalkWnd::CoopMirrorLine(LPCSTR speaker, LPCSTR text, bool i_am)
+{
+	if (!text || !text[0])
+		return;
+	UITalkDialogWnd->AddAnswer(speaker ? speaker : "", text, i_am);
+}
+
+// COOP: talk3 -- an iconed line of the host's dialog ("item received") in the mirror window of a client
+void CUITalkWnd::CoopMirrorIconed(LPCSTR caption, LPCSTR text, LPCSTR texture_name, LPCSTR templ_name)
+{
+	if (!text || !text[0])
+		return;
+	UITalkDialogWnd->AddIconedAnswer(caption ? caption : "", text, texture_name ? texture_name : "", (templ_name && templ_name[0]) ? templ_name : "iconed_answer_item");
+}
+
+void coop_talk_mirror_iconed(LPCSTR caption, LPCSTR text, LPCSTR texture_name, LPCSTR templ_name)
+{
+	g_cw_ping = Device.dwTimeGlobal;
+	if (!g_cw_on || !g_pGameLevel)
+		return;
+	if (CUIGameCustom* ui = CurrentGameUI())
+	{
+		if (ui->TalkMenu && ui->TalkMenu->m_coop_mirror && ui->TalkMenu->IsShown())
+			ui->TalkMenu->CoopMirrorIconed(caption, text, texture_name, templ_name);
+	}
+}
+
+// COOP: talk3 -- the talk scale of the FOV while a coop talk window is shown and the NPC is focused (CActor::currentFOV applies it at every frame); 0 = nothing to do
+float CUITalkWnd::CoopFovScale()
+{
+	if (!m_pOthersInvOwner || !m_pOthersInvOwner->GetFocusingOnNpc())
+		return 0.f;
+	return m_talkFovScale;
+}
+
+float coop_talk_fov_scale()
+{
+	if (IsGameTypeSingle())
+		return 0.f;
+	CUIGameCustom* ui = CurrentGameUI();
+	if (!ui || !ui->TalkMenu || !ui->TalkMenu->IsShown())
+		return 0.f;
+	return ui->TalkMenu->CoopFovScale();
+}
+
+// every frame (CUIGameFMP::OnFrame): the end conditions (the camera is the window's own)
+void coop_talk_watch_tick()
+{
+	if (!g_cw_on)
+		return;
+	CActor* actor = (g_pGameLevel) ? Actor() : nullptr;
+	CObject* o = actor ? Level().Objects.net_Find(g_cw_npc) : nullptr;
+	CInventoryOwner* io = o ? smart_cast<CInventoryOwner*>(o) : nullptr;
+	CEntityAlive* ea = o ? smart_cast<CEntityAlive*>(o) : nullptr;
+	CUIGameCustom* ui = actor ? CurrentGameUI() : nullptr;
+	const bool shown = ui && ui->TalkMenu && ui->TalkMenu->IsShown();
+	if (!actor || !io || !ea || !ea->g_Alive() || !actor->g_Alive() || !actor->IsTalking() || !shown || (Device.dwTimeGlobal - g_cw_ping) > COOP_WATCH_TIMEOUT)
+		coop_talk_watch_end();
+}
+
+// CInventoryOwner::net_Destroy: the watched NPC is going away -> the mirror ends BEFORE the talk partner pointer of the actor dangles
+void coop_talk_watch_owner_destroyed(CInventoryOwner* io)
+{
+	if (!g_cw_on || !io)
+		return;
+	CGameObject* go = io->cast_game_object();
+	if (go && go->ID() == g_cw_npc)
+		coop_talk_watch_end();
 }

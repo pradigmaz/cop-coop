@@ -20,6 +20,15 @@ xrTime CSavedGameWrapper__game_time		(const CSavedGameWrapper *self_)
 	return			(xrTime(self_->game_time()));
 }
 
+// COOP: savetime1 -- Lua: coop_saved_game_time("coop\\name") = the world time of a coop slot (a zero time = it could not be read; a real save is never in year 2000)
+xrTime CSavedGameWrapper__coop_game_time(LPCSTR saved_game_name)
+{
+	ALife::_TIME_ID				result = 0;
+	if (!CSavedGameWrapper::coop_saved_game_time(saved_game_name, result))
+		result					= 0;
+	return						(xrTime(result));
+}
+
 LPCSTR CSavedGameWrapper__save_extension()
 {
 	return IXRAY_DEF_SAVE_EXTENSION;
@@ -37,6 +46,7 @@ void CSavedGameWrapper::script_register	(lua_State *L)
 			.def("level_name",		&CSavedGameWrapper::level_name)
 			.def("actor_health",	&CSavedGameWrapper::actor_health),
 
+		def("coop_saved_game_time",	&CSavedGameWrapper__coop_game_time), // COOP: savetime1
 		def("valid_saved_game",		(bool (*)(LPCSTR))(&valid_saved_game)),
 		def("save_extension",	&CSavedGameWrapper__save_extension)
 	];

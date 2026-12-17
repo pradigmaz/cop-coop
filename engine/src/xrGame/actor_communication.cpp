@@ -113,6 +113,11 @@ void CActor::UpdateAvailableDialogs(CPhraseDialogManager* partner)
 	CPhraseDialogManager::UpdateAvailableDialogs(partner);
 }
 
+// COOP: talk1 -- Lua hooks (level_script.cpp): the shared dialog with a story NPC
+extern int coop_talk_host_gate(u16 npc_id);
+extern void coop_talk_host_abort(u16 npc_id);
+extern void coop_talk_client_f(u16 npc_id);
+
 void CActor::TryToTalk()
 {
 	if(!IsTalking())
@@ -125,7 +130,22 @@ void CActor::RunTalkDialog(CInventoryOwner* talk_partner, bool disable_break)
 {
 	// COOP: a pure client has no alife data for NPC dialogs (empty dialog id -> fatal in CPhraseDialog). Talk/trade for clients is a separate task.
 	if (!IsGameTypeSingle() && !OnServer())
+	{
+		// COOP: talk1 -- a client pressed F on an NPC: Lua tells him that the host must start the dialog (story NPCs only)
+		if (talk_partner && talk_partner->cast_game_object())
+			coop_talk_client_f(talk_partner->cast_game_object()->ID());
 		return;
+	}
+	// COOP: talk1 -- the host: Lua decides for a story NPC: 0 = an ordinary NPC (go on as always), 1 = a shared dialog is registered, 2 = refused (a player is too far)
+	int coop_talk_gate = 0;
+	u16 coop_talk_npc = 0;
+	if (!IsGameTypeSingle() && talk_partner && talk_partner->cast_game_object())
+	{
+		coop_talk_npc = talk_partner->cast_game_object()->ID();
+		coop_talk_gate = coop_talk_host_gate(coop_talk_npc);
+		if (coop_talk_gate == 2)
+			return;
+	}
 	//предложить поговорить с нами
 	if(talk_partner->OfferTalk(this))
 	{	
@@ -138,6 +158,8 @@ void CActor::RunTalkDialog(CInventoryOwner* talk_partner, bool disable_break)
 		bool disableBreakDialog = EngineExternal().ClearSkyMode() ? disable_break : talk_partner->bDisableBreakDialog;
  		CurrentGameUI()->StartTalk(disableBreakDialog);
 	}
+	else if (coop_talk_gate == 1) // COOP: talk1 -- the NPC did not want to talk after all: drop the shared dialog that Lua registered
+		coop_talk_host_abort(coop_talk_npc);
 }
 
 void CActor::StartTalk (CInventoryOwner* talk_partner)

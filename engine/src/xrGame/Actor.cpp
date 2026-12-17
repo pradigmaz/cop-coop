@@ -1267,7 +1267,19 @@ float g_fov = g_base_fov;
 
 float CActor::currentFOV()
 {
-	if (IsTalking()) 
+	extern float coop_talk_fov_scale(); // COOP: talk3
+	if (!IsGameTypeSingle())
+	{
+		// COOP: talk3 -- a coop talk window (the host's own and the mirror of a client) is shown and the NPC is focused: the FOV is the base FOV * the talk scale at EVERY frame
+		// (not only once when the window opened, and it does not depend on IsTalking). g_fov is computed again at every frame outside of a talk, nothing stays after the window closes.
+		const float coop_scale = coop_talk_fov_scale();
+		if (coop_scale > 0.f)
+		{
+			g_fov = g_base_fov * coop_scale;
+			return g_fov;
+		}
+	}
+	if (IsTalking())
 	{
 		return g_fov;
 	}

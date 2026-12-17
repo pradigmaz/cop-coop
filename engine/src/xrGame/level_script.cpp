@@ -503,6 +503,147 @@ void coop_deliver_client_lua_message(u16 actor_id, LPCSTR msg)
 	coop_f((int)actor_id, msg);
 }
 
+// ---- COOP: talk1 -- the dialog with a story NPC for all players (the Lua side is coop_talk.script) ----
+extern bool coop_talk_watch_begin(u16 npc_id);
+extern void coop_talk_watch_end();
+extern bool coop_talk_watch_active();
+extern void coop_talk_watch_ping();
+extern void coop_talk_mirror_line(LPCSTR speaker, LPCSTR text, bool i_am); // COOP: talk2
+extern void coop_talk_mirror_iconed(LPCSTR caption, LPCSTR text, LPCSTR texture_name, LPCSTR templ_name); // COOP: talk3
+extern void coop_talk_set_host(u16 host_id); // COOP: talk2
+
+// host: before a dialog with an NPC starts (CActor::RunTalkDialog). 0 = an ordinary NPC or no Lua side (go on as always), 1 = a shared dialog is registered, 2 = refused
+int coop_talk_host_gate(u16 npc_id)
+{
+	luabind::functor<int> coop_f;
+	if (!ai().script_engine().functor("coop_talk.host_gate", coop_f))
+		return 0;
+	return coop_f((int)npc_id);
+}
+
+// host: the NPC did not start the dialog (OfferTalk refused) after the gate said 1
+void coop_talk_host_abort(u16 npc_id)
+{
+	luabind::functor<void> coop_f;
+	if (ai().script_engine().functor("coop_talk.host_abort", coop_f))
+		coop_f((int)npc_id);
+}
+
+// host: a line of the dialog (a phrase of the NPC or the phrase the host chose)
+void coop_talk_host_line(LPCSTR speaker, LPCSTR text, bool i_am)
+{
+	luabind::functor<void> coop_f;
+	if (ai().script_engine().functor("coop_talk.host_line", coop_f))
+		coop_f(speaker ? speaker : "", text ? text : "", i_am);
+}
+
+// host: an iconed line of the dialog ("item received")
+void coop_talk_host_iconed(LPCSTR caption, LPCSTR text, LPCSTR texture_name, LPCSTR templ_name)
+{
+	luabind::functor<void> coop_f;
+	if (ai().script_engine().functor("coop_talk.host_iconed", coop_f))
+		coop_f(caption ? caption : "", text ? text : "", texture_name ? texture_name : "", templ_name ? templ_name : "");
+}
+
+// host: the talk window closed
+void coop_talk_host_end()
+{
+	luabind::functor<void> coop_f;
+	if (ai().script_engine().functor("coop_talk.host_end", coop_f))
+		coop_f();
+}
+
+// client: F was pressed on an NPC
+void coop_talk_client_f(u16 npc_id)
+{
+	luabind::functor<void> coop_f;
+	if (ai().script_engine().functor("coop_talk.client_f", coop_f))
+		coop_f((int)npc_id);
+}
+
+// level.coop_talk_watch(npc_id, true) = a client starts to listen to the dialog of the host with this NPC (false = stop); returns true if the mode is on
+static bool coop_talk_watch_lua(int npc_id, bool on)
+{
+	if (!on)
+	{
+		coop_talk_watch_end();
+		return false;
+	}
+	if (npc_id < 0 || npc_id > 65535)
+		return false;
+	return coop_talk_watch_begin(static_cast<u16>(npc_id));
+}
+
+static bool coop_talk_watching_lua() { return coop_talk_watch_active(); }
+static void coop_talk_ping_lua() { coop_talk_watch_ping(); }
+static void coop_talk_line_lua(LPCSTR speaker, LPCSTR text, bool i_am) { coop_talk_mirror_line(speaker, text, i_am); } // COOP: talk2
+static void coop_talk_iconed_lua(LPCSTR caption, LPCSTR text, LPCSTR texture_name, LPCSTR templ_name) { coop_talk_mirror_iconed(caption, text, texture_name, templ_name); } // COOP: talk3
+static void coop_talk_set_host_lua(int host_id) { coop_talk_set_host((host_id >= 0 && host_id <= 65535) ? static_cast<u16>(host_id) : u16(0)); } // COOP: talk2
+
+// COOP: talk2 -- level.coop_tasks_dump(): the tasks of the LOCAL actor as one string (Lua: coop_task.script mirrors them from the host to the clients).
+// Records are separated by \x02, fields by \x01: id, state (0 fail, 1 in progress, 2 completed), type, priority, icon, title, description, map location type, map object id (65535 = none).
+// The coordinate (GPS) tasks of the player are skipped. The strings are exactly as the task holds them (the client translates them with its own string table).
+#include "GametaskManager.h"
+#include "GameTask.h"
+static LPCSTR coop_tasks_dump()
+{
+	static xr_string out;
+	out.clear();
+	if (!g_pGameLevel || !Actor())
+		return out.c_str();
+	CGameTaskManager* tm = Level().GameTaskManager();
+	if (!tm)
+		return out.c_str();
+	vGameTasks& tasks = tm->GetGameTasks();
+	for (vGameTasks::iterator it = tasks.begin(); it != tasks.end(); ++it)
+	{
+		CGameTask* t = it->getGameTask();
+		if (!t || !t->m_ID.size() || t->IsUserMapTask())
+			continue;
+		char num[32];
+		if (!out.empty())
+			out += '\x02';
+		out += t->m_ID.c_str();
+		out += '\x01';
+		xr_sprintf(num, "%d", (int)t->GetTaskState());
+		out += num;
+		out += '\x01';
+		xr_sprintf(num, "%d", (int)t->GetTaskType());
+		out += num;
+		out += '\x01';
+		xr_sprintf(num, "%u", (unsigned)t->m_priority);
+		out += num;
+		out += '\x01';
+		if (t->m_icon_texture_name.size())
+			out += t->m_icon_texture_name.c_str();
+		out += '\x01';
+		if (t->m_Title.size())
+			out += t->m_Title.c_str();
+		out += '\x01';
+		if (t->m_Description.size())
+			out += t->m_Description.c_str();
+		out += '\x01';
+		if (t->m_map_location.size())
+			out += t->m_map_location.c_str();
+		out += '\x01';
+		xr_sprintf(num, "%u", (unsigned)t->m_map_object_id);
+		out += num;
+	}
+	return out.c_str();
+}
+
+// level.coop_give_item(actor_id, section): host only. The item is created in the inventory of ANY player (the same as the start kit / the F1 spawner of the host). true = created
+static bool coop_give_item(int actor_id, LPCSTR section)
+{
+	if (IsGameTypeSingle() || !OnServer() || !Level().Server || actor_id < 0 || actor_id > 65535 || !section || !section[0])
+		return false;
+	if (!Level().Server->ID_to_entity(static_cast<u16>(actor_id)))
+		return false;
+	if (game_sv_freemp* coop_srv = smart_cast<game_sv_freemp*>(Level().Server->game))
+		return coop_srv->SpawnItemToActor(static_cast<u16>(actor_id), section) != nullptr;
+	return false;
+}
+
 // COOP: host only. -1 = unknown or stale report, 0 = exposed, 1 = in a shelter
 static int coop_cover_state(u16 actor_id)
 {
@@ -1789,6 +1930,14 @@ void CLevel::script_register(lua_State *L)
 		def("coop_rec_check",					coop_rec_check_lua), // COOP: rec3
 		def("coop_rec_slot",					coop_rec_slot), // COOP: rec3
 		def("coop_clients_busy",				coop_clients_busy), // COOP: votel1
+		def("coop_talk_watch",					coop_talk_watch_lua), // COOP: talk1
+		def("coop_talk_watching",				coop_talk_watching_lua), // COOP: talk1
+		def("coop_talk_ping",					coop_talk_ping_lua), // COOP: talk1
+		def("coop_talk_line",					coop_talk_line_lua), // COOP: talk2
+		def("coop_talk_iconed",					coop_talk_iconed_lua), // COOP: talk3
+		def("coop_talk_set_host",				coop_talk_set_host_lua), // COOP: talk2
+		def("coop_tasks_dump",					coop_tasks_dump), // COOP: talk2
+		def("coop_give_item",					coop_give_item), // COOP: talk1
 		def("coop_world_infos_get",				coop_world_infos_get_lua), // COOP: worldinfo1
 		def("coop_world_infos_put",				coop_world_infos_put_lua), // COOP: worldinfo1
 		def("coop_corpses_get",					coop_corpses_get_lua), // COOP: corpse2

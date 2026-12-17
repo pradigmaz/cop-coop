@@ -118,6 +118,17 @@ register_client("boxopen", function(actor_id, payload)
     end
 end)
 
+-- COOP: det1 -- the metal detector (hand_radio) for a client. The client asks (detreq), the host finds the nearest stash within 3 m of THAT player, makes the search ready and
+-- answers everybody with "<player id>|<box id>" (detbox, box id 0 = nothing near); the client with that id opens the box the normal way (the open sends "boxopen" to the host).
+-- The functions are in pf_dynamic_stashes.script (a file of Cord, apply_coop_patch.ps1 edit 52).
+register_client("detreq", function(actor_id, payload)
+    pcall(function() coop_stats.ctx_begin(actor_id) end)
+    local sok, serr = pcall(pf_dynamic_stashes.coop_on_detector_request, actor_id)
+    pcall(function() coop_stats.ctx_end() end)
+    if not sok then error(serr, 0) end
+end)
+register("detbox", function(payload) pf_dynamic_stashes.coop_on_detector_box(payload) end)
+
 -- ---- personal orders (lz_orders): the board of a client comes from the host, "accept" runs on the host ----
 -- host -> clients: a snapshot of the board (two parts) and a text for one player; the player key is inside the payload, every client reads only its own
 register("ordsnapa", function(payload) lz_orders.coop_on_snapshot("a", payload) end)

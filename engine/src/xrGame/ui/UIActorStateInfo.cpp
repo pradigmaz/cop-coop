@@ -92,7 +92,7 @@ void ui_actor_state_wnd::init_from_xml( CUIXml& xml, LPCSTR path )
 
 void ui_actor_state_wnd::UpdateActorInfo(CInventoryOwner* owner)
 {
-	CActor* actor = owner->cast_actor();
+	CActor* actor = owner ? owner->cast_actor() : nullptr; // COOP: talk3 (no owner = no actor)
 	if (actor == nullptr)
 	{
 		return;

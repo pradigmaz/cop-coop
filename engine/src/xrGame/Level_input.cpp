@@ -22,6 +22,7 @@
 #include "../../xrUI/Widgets/UIDialogWnd.h"
 #include "../xrEngine/xr_input.h"
 #include "saved_game_wrapper.h"
+extern bool coop_talk_watch_active(); // COOP: talk1
 
 #include "../Include/xrRender/DebugRender.h"
 #include "../xrScripts/script_callback_ex.h"
@@ -188,6 +189,8 @@ void CLevel::IR_OnKeyboardPress	(int key)
 
 	case kQUIT: 
 		{
+			if (coop_talk_watch_active()) // COOP: talk1 -- a client listens to a shared dialog of the host: Esc must not open the main menu in the middle of it
+				return;
 			if(b_ui_exist && CurrentGameUI()->TopInputReceiver() )
 			{
 				if(Device.Paused())

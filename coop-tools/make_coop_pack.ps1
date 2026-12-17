@@ -55,6 +55,8 @@ $rel = @(
     'gamedata\configs\mod_script_zz_coop_irc.ltx',
     'gamedata\configs\coop_irc.ltx',
     'gamedata\scripts\coop_stats.script',
+    'gamedata\scripts\coop_talk.script', # COOP: talk1 -- the dialog with a story NPC for all players
+    'gamedata\scripts\coop_task.script', # COOP: tasks1 -- the tasks of the host are common for all players (with the map marks)
     'gamedata\configs\mod_script_zz_coop_stats.ltx',
     'gamedata\configs\ui\coop_options.xml',
     'gamedata\configs\mod_system_coop_fonts.ltx',

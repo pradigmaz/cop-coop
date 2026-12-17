@@ -68,6 +68,40 @@ bool CSavedGameWrapper::valid_saved_game		(LPCSTR saved_game_name)
 	return						(result);
 }
 
+// COOP: savetime1 -- the world (game) time of a save slot, for the coop load windows. Reads ONLY the time chunk, as the first part of the constructor below does,
+// and never touches the object chunk: in a coop save its first object is a player body, and the constructor would take it for the solo hero.
+// false = the file is missing, not a valid save, or it has no time chunk (nothing is asserted: the caller is a window of the main menu).
+bool CSavedGameWrapper::coop_saved_game_time(LPCSTR saved_game_name, _TIME_ID &result)
+{
+	string_path					file_name;
+	saved_game_full_name		(saved_game_name, file_name, IXRAY_DEF_SAVE_EXTENSION);
+	if (!FS.exist(file_name))
+		return					(false);
+
+	IReader						*stream = FS.r_open(file_name);
+	if (!stream)
+		return					(false);
+
+	bool						found = false;
+	if (valid_saved_game(*stream) && stream->length() > 3*sizeof(u32)) {
+		const u32				source_count = stream->r_u32();
+		if (source_count > 0 && source_count < 1024*1024*1024) {
+			void				*source_data = xr_malloc(source_count);
+			rtc_decompress		(source_data, source_count, stream->pointer(), stream->length() - 3*sizeof(u32));
+			{
+				IReader			reader(source_data, source_count);
+				if (reader.find_chunk(GAME_TIME_CHUNK_DATA)) {
+					reader.r	(&result, sizeof(result));
+					found		= true;
+				}
+			}
+			xr_free				(source_data);
+		}
+	}
+	FS.r_close					(stream);
+	return						(found);
+}
+
 CSavedGameWrapper::CSavedGameWrapper			(LPCSTR saved_game_name)
 {
 	string_path					file_name;

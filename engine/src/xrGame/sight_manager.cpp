@@ -14,6 +14,7 @@
 #include "aimers_bone.h"
 #include "stalker_animation_manager.h"
 #include "Weapon.h"
+#include "Level.h" // COOP: talk2 (OnServer)
 
 using MonsterSpace::SBoneRotation;
 
@@ -132,6 +133,15 @@ void CSightManager::Exec_Look(float time_delta)
 	if (current_action().change_head_speed())
 		head_speed = current_action().head_speed();
 
+	// COOP: talk2 -- a client never turns an NPC itself: the host owns the body / head orientation (the network import writes the CURRENT angles), a script on the
+	// client that makes the NPC look at the local player pulled them back to its own target every frame (the Guide shook on the client). The targets follow the current angles.
+	const bool coop_client = !IsGameTypeSingle() && !OnServer();
+	if (coop_client)
+	{
+		body.target = body.current;
+		head.target = head.current;
+	}
+	// COOP: talk3 -- the original validation runs on a client too (talk2 skipped it together with the aiming and the torso of every NPC on a client collapsed)
 	vfValidateAngleDependency(body.current.yaw, body.target.yaw, head.current.yaw);
 
 	// COOP: this MP-only override set the aim turn speed to 0 (min_speed=0, min_angle=max_angle=31 > PI), so NPCs never turned their body/head
@@ -150,10 +160,16 @@ void CSightManager::Exec_Look(float time_delta)
 	m_object->angle_lerp_bounds(head.current.pitch, head.target.pitch, select_speed(angle_difference(head.current.pitch, head.target.pitch), head_speed, g_ai_aim_min_speed, g_ai_aim_min_angle, g_ai_aim_max_angle), time_delta);
 	
 
-	if (enabled())
+	if (enabled()) // COOP: talk3 -- compute_aiming sets the rotation of the spine / shoulder / head bones: it must run on a client as in solo
 	{
 		compute_aiming(time_delta, head_speed);
 		current_action().on_frame();
+	}
+
+	if (coop_client) // COOP: talk3 -- the animation of the legs compares the target angles with the current ones: on a client they are the same (the host owns the angles)
+	{
+		body.target = body.current;
+		head.target = head.current;
 	}
 
 	if (object().animation_movement_controlled())

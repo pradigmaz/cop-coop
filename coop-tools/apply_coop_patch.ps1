@@ -40,6 +40,7 @@
 #   49   Esc menu: the Q key (instant quit, no question) is ignored inside a coop session (ui_main_menu.script; a script edit only, no DLL)
 #   50   Esc menu of the coop HOST: Load button (menu_main_mm_host in ui_mm_main*.xml, 5th hover zone, ui_main_menu.script; the window is ui_coop_load.script, comes with the pack)
 #   51   Esc menu of the coop HOST = the solo pause menu (Lua buttons, group gaps, Load before Save; Save/Load open the coop windows); the solo Save window does not list savedgames\coop (ui_main_menu.script, ui_save_dialog.script)
+#   52   pf_dynamic_stashes.script: the metal detector (hand_radio) works for a CLIENT (the client asks the host, the host opens the nearest stash within 3 m for that player; coop_net.script detreq/detbox)
 #   (13-15 patch one file in a chain; a file already at edit 14 or later is recognised, see Plan-LiteralChain)
 #
 # Usage (PowerShell):
@@ -6410,6 +6411,119 @@ Plan-Literal $menuScr 'ui_main_menu.script: Load button of the host (edit 51)' '
 Plan-Literal $saveScr 'ui_save_dialog.script: solo save list without savedgames\coop (edit 51)' 'FS.FS_RootOnly' `
     "file_list_open_ex(`"`$game_saves`$`",FS.FS_ListFiles,`"*`"..saved_game_extension)" `
     "file_list_open_ex(`"`$game_saves`$`",bit_or(FS.FS_ListFiles,FS.FS_RootOnly),`"*`"..saved_game_extension) -- COOP: root folder only: the coop saves (savedgames\coop) are not solo saves, as in the Load window"
+
+# ---- Edit 52 (det1): the metal detector (hand_radio) for a CLIENT. use1_functor of [hand_radio] is pf_dynamic_stashes.use_metal_detector; on a client it fails at alife() (no A-Life there).
+#      A client now asks the host (coop_net.script: detreq), the host finds the nearest stash within 3 m of that player and answers (detbox), the client opens the box. Two hunks: a branch at the start of use_metal_detector, the new functions at the end of the file.
+$files52 = @((Join-Path $GameDir 'ixr_addons\zz_main\scripts\pf_dynamic_stashes.script'),(Join-Path $GameDir 'gamedata\scripts\pf_dynamic_stashes.script'))
+$o = @'
+function use_metal_detector(detector)
+	if not SYSTEM_ENABLED then return false end
+	if not db.actor or level.name() ~= LEVEL_NAME then return false end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+function use_metal_detector(detector)
+	if not SYSTEM_ENABLED then return false end
+	if not db.actor or level.name() ~= LEVEL_NAME then return false end
+	if alife() == nil then return impl.coop_client_detector(detector) end -- COOP: det1 client branch (a client has no A-Life: the host opens the stash, see the end of the file)
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $files52 'pf_dynamic_stashes.script: client branch in use_metal_detector (edit 52)' '-- COOP: det1 client branch' $o $n
+$o = @'
+	state.pending_strange_zombied_loot = {}
+end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+	state.pending_strange_zombied_loot = {}
+end
+
+-- COOP: det1 (the metal detector hand_radio for a CLIENT). A client has no A-Life, so the stash cannot be found there. The client asks the host (coop_net.script, tag detreq),
+-- the host finds the nearest stash within 3 m of THAT player and makes the search ready (as complete_metal_detector_use does for the host), then answers everybody with
+-- "<player id>|<box id>" (tag detbox, box id 0 = nothing near). The client with that id opens the box the normal way; the open sends "boxopen" to the host (coop_net.script).
+function impl.coop_det_log(msg)
+	pcall(function()
+		local f = io.open(getFS():update_path("$logs$", "coop_lua.log"), "a")
+		if f then f:write(tostring(msg) .. "\n") f:close() end
+	end)
+end
+
+-- client: the use1_functor of the detector (the branch at the start of use_metal_detector)
+function impl.coop_client_detector(detector)
+	local owned = false
+	pcall(function()
+		local parent = detector:parent()
+		owned = parent ~= nil and parent:id() == db.actor:id()
+	end)
+	if not owned then
+		impl.send_detector_news(game.translate_string("lz_nm_action_requires_inventory"))
+		return false
+	end
+	local now = time_global()
+	if state.coop_det_wait and now < state.coop_det_wait then return false end
+	local menu = ActorMenu and ActorMenu.get_actor_menu and ActorMenu.get_actor_menu() or nil
+	if menu and menu:GetMenuMode() == 4 and menu:GetInvBox() then
+		impl.send_detector_news(game.translate_string("lz_nm_close_stash_before_action"))
+		return false
+	end
+	state.coop_det_wait = now + 4000
+	impl.coop_det_log("[coop-det] client asks the host for the nearest stash")
+	coop_net.send_host("detreq", "1")
+	return false
+end
+
+-- host: a client asked (coop_net.script, detreq)
+function coop_on_detector_request(actor_id)
+	if alife() == nil or not SYSTEM_ENABLED then return end
+	local box_id = 0
+	local ok, err = pcall(function()
+		if level.name() ~= LEVEL_NAME then return end
+		local reg = coop_actor and coop_actor.players and coop_actor.players() or nil
+		local player = reg and reg[actor_id] or nil
+		if not player then return end
+		impl.build_candidate_indexes()
+		if #slots == 0 then impl.initialize_slots() end
+		impl.find_existing_objects()
+		local slot = impl.nearest_retrievable_slot(player:position())
+		if not slot or not slot.id then return end
+		local server_box = alife():object(slot.id, true)
+		if not server_box or not level.object_by_id(slot.id) then return end
+		if not impl.prepare_stash_search(slot, server_box) then return end
+		box_id = slot.id
+	end)
+	if not ok then impl.coop_det_log("[coop-det] host error: " .. tostring(err)) end
+	impl.coop_det_log("[coop-det] host: player " .. tostring(actor_id) .. " box " .. tostring(box_id))
+	coop_net.send("detbox", tostring(actor_id) .. "|" .. tostring(box_id))
+end
+
+-- client: the answer of the host (coop_net.script, detbox); only the player who asked reacts
+function coop_on_detector_box(payload)
+	if alife() ~= nil or not db.actor then return end
+	local aid, bid = string.match(payload or "", "^(%d+)|(%d+)$")
+	if not aid or tonumber(aid) ~= db.actor:id() then return end
+	state.coop_det_wait = nil
+	bid = tonumber(bid) or 0
+	if bid == 0 then
+		impl.detector_no_result()
+		return
+	end
+	local box = level.object_by_id(bid)
+	if not box then
+		impl.detector_no_result()
+		return
+	end
+	local menu = ActorMenu and ActorMenu.get_actor_menu and ActorMenu.get_actor_menu() or nil
+	if menu and menu:GetMenuMode() == 4 and menu:GetInvBox() then
+		impl.send_detector_news(game.translate_string("lz_nm_close_stash_before_action"))
+		return
+	end
+	-- the inventory menu must be fully hidden before a box is set (as complete_metal_detector_use does)
+	if get_hud() then get_hud():HideActorMenu() end
+	box:use(db.actor)
+end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $files52 'pf_dynamic_stashes.script: detector request / answer functions (edit 52)' 'function coop_on_detector_request(actor_id)' $o $n
 
 Write-Host ''
 if ($problems -gt 0) {

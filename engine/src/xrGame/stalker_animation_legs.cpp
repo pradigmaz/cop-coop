@@ -17,6 +17,7 @@
 #include "Missile.h"
 #include "Inventory.h"
 #include "stalker_animation_manager_impl.h"
+#include "Level.h" // COOP: talk3 (IsGameTypeSingle / OnServer)
 
 const float right_forward_angle			= PI_DIV_4;
 const float left_forward_angle			= PI_DIV_4;
@@ -253,7 +254,9 @@ MotionID CStalkerAnimationManager::legs_no_move_animation	()
 	const SBoneRotation			&body_orientation = movement.body_orientation();
 	float						current = body_orientation.current.yaw;
 	float						target = body_orientation.target.yaw;
-	if (angle_difference(target,current) < EPS_L) {
+	// COOP: talk3 -- on a coop client a standing NPC never plays the turn-in-place legs (it stepped on the spot while the body angle, which the host owns, did not change)
+	const bool coop_client = !IsGameTypeSingle() && !OnServer();
+	if (coop_client || angle_difference(target,current) < EPS_L) {
 
 //		float					head_current = movement.head_orientation().current.yaw;
 		if ((movement.mental_state() != eMentalStateFree) || !object().sight().turning_in_place()) {

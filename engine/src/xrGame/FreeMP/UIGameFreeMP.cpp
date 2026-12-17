@@ -15,6 +15,10 @@
 
 BOOL g_cl_draw_mp_statistic = FALSE;
 
+// COOP: talk1 -- the listener mode of a client (ui/UITalkWnd.cpp)
+extern void coop_talk_watch_tick();
+extern void coop_talk_watch_abandon();
+
 CUIGameFMP::CUIGameFMP()
 {
 	m_game = nullptr;
@@ -23,6 +27,7 @@ CUIGameFMP::CUIGameFMP()
 
 CUIGameFMP::~CUIGameFMP()
 {
+	coop_talk_watch_abandon(); // COOP: talk1 -- the level ends in the middle of a shared dialog: the FOV must not stay changed
 }
 
 void CUIGameFMP::Init(int stage)
@@ -132,6 +137,8 @@ void CUIGameFMP::HideShownDialogs()
 void _BCL CUIGameFMP::OnFrame()
 {
 	inherited::OnFrame();
+
+	coop_talk_watch_tick(); // COOP: talk1 -- a client listens to the dialog of the host (camera, text, end conditions)
 
 	// COOP: npcfix3 -- the task text lives while the key is held (CUIGameSP::OnFrame does the same)
 	if (m_game_objective)

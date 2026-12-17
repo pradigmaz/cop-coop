@@ -169,8 +169,10 @@ BOOL CInventoryOwner::net_Spawn		(CSE_Abstract* DC)
 	return TRUE;
 }
 #include "map_manager.h"
+extern void coop_talk_watch_owner_destroyed(CInventoryOwner* io); // COOP: talk1
 void CInventoryOwner::net_Destroy()
 {
+	coop_talk_watch_owner_destroyed(this); // COOP: talk1 -- a client that listens to a dialog with this NPC lets go of him first
 	CAttachmentOwner::net_Destroy();
 	
 	inventory().Clear();
