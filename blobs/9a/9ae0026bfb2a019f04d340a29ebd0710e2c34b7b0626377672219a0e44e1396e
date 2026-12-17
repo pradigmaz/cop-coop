@@ -1,0 +1,330 @@
+-- COOP: svc1 + svc2 (S1) - the service window of a CLIENT shows the real state of the car and its repair buttons work.
+-- Problem: the state of the four modules lives only in the A-Life record of the car (the host); a client has no A-Life, the window read zeros. The hull
+-- of the client's copy of the car stays as it was at spawn (hits are counted by the host). The repair of a module is done through that record too.
+-- Design (agreed with Nikita 2026-12-06: the host is the only truth, 3+ players):
+--  * svc1, PULL: while the window is open the client asks the host every POLL_MS ("svcreq", the car id); the host checks the distance and answers with the
+--    values read through the ORIGINAL calls of Kord (service_condition, fuel) to everybody ("svcst", coop_net has no send-to-one; the actor id is inside the
+--    payload, the others ignore it). The client puts the values into the car (CCar:coop_service_mirror, the window reads them) and into car.fuel.
+--  * svc2a, repair: the engine (CCar::ServiceApply on a client) checks what it can, sends "svcapply|car,slot,item,uses" (client_apply below) and answers the
+--    window "done" at once. The host runs the ORIGINAL ServiceApply with the actor of that client (CCar:coop_service_apply_for), the item is destroyed there
+--    (replicated); a coolant item with portions (flyaga, mineral water) keeps its portions on the client's item, so the host takes the portions of the client
+--    first and tells the new number back ("svcres"). A refusal shows a tip. The fresh state of the car follows at once ("svcst").
+--  * fuel1 (step 2b): the canister. (a) HOST: an item that the host gave to a player (F1 spawner) is a server entity that is not in the A-Life registry, so
+--    Kord's pf_vehicle_fuel.script (alife():object(id) -> nil) said "canister is empty"/"item missing". The engine now finds it on the server, and the script
+--    gets a small replacement of alife() (below) that falls back to the game object. (b) CLIENT: the litres are the weight of the item (the host's record);
+--    CCar::ServiceTransferFuel on a client sends "svcfuel|car,item,request,drain" (client_fuel), shows the expected result at once, the host does the
+--    transfer for the actor of that client (CCar:coop_service_fuel_for) and answers everybody "svcfuelres|actor;car;item;moved;litres;fuel": the client
+--    corrects the weight of the item and the fuel of the car. The same path serves the drain button of the service window.
+-- Without a host that answers (old script / old DLL) nothing changes: the mirror becomes stale after 3 s and the window shows zeros as before.
+
+local TAG_REQ, TAG_ST = "svcreq", "svcst"
+local TAG_APPLY, TAG_RES = "svcapply", "svcres"
+local TAG_FUEL, TAG_FRES = "svcfuel", "svcfuelres" -- COOP: fuel1
+local POLL_MS = 400 -- client: how often the window asks while it is open
+local MIN_REPLY_MS = 150 -- host: one answer per player at most this often
+local MIN_APPLY_MS = 300 -- host: one repair per player at most this often
+local MIN_FUEL_MS = 300 -- host: one fuel transfer per player at most this often (fuel1)
+local RANGE = 25 -- host: the player must be this close to the car (m)
+local LOG_MAX = 60
+
+local registered, hooked = false, false
+local watch_id, watch_t0, next_poll = nil, 0, 0
+local last_reply = {} -- host: actor id -> time of the last answer
+local last_apply = {} -- host: actor id -> time of the last repair
+local last_fuel = {} -- host: actor id -> time of the last fuel transfer (fuel1)
+local fuel_hooked, shim_log_n = false, 0
+local log_n = 0
+local last_key = nil
+
+local function L(text)
+    if log_n >= LOG_MAX then return end
+    log_n = log_n + 1
+    pcall(function()
+        local f = io.open(getFS():update_path("$logs$", "coop_lua.log"), "a")
+        if f then
+            f:write(text .. "\n")
+            f:close()
+        end
+    end)
+end
+
+local function get_car(id)
+    local obj = id and level.object_by_id(id)
+    local car = obj and obj:get_car()
+    return car, obj
+end
+
+local function has_portions(section)
+    return section == "flyaga" or section == "mineral_water"
+end
+
+-- host: the state line of a car for one player
+local function state_line(actor_id, car_id, car)
+    local ok, line = pcall(function()
+        return string.format("%d;%d;%.4f;%.3f;%.4f;%.4f;%.4f;%.4f", actor_id, car_id,
+            car:service_condition(0), car.fuel, car:service_condition(1), car:service_condition(2), car:service_condition(3), car:service_condition(4))
+    end)
+    if not ok then L("[coop-carsvc] host read error: " .. tostring(line)) return nil end
+    return line
+end
+
+-- client: the host has sent the state of a car
+local function on_state(payload)
+    if alife() ~= nil or not db.actor then return end
+    local v = {}
+    for s in string.gmatch(payload, "[^;]+") do v[#v + 1] = tonumber(s) end
+    if #v ~= 8 or v[1] ~= db.actor:id() then return end -- not for this player
+    local car = get_car(v[2])
+    if not car then return end
+    car:coop_service_mirror(v[3], v[5], v[6], v[7], v[8]) -- hull, coolant, battery, plugs, belt
+    local tank = car.fuel_tank
+    if tank and tank > 0 then car.fuel = math.max(0, math.min(v[4], tank)) end
+    local key = string.format("car=%d hull=%.2f fuel=%.1f coolant=%.2f battery=%.2f plugs=%.2f belt=%.2f", v[2], v[3], v[4], v[5], v[6], v[7], v[8])
+    if key ~= last_key then -- only changes are logged (the window asks every 0.4 s)
+        last_key = key
+        L("[coop-carsvc] mirror " .. key)
+    end
+end
+
+-- host: a client asks for the state of a car (actor_id = the player object of the client)
+local function on_request(actor_id, payload)
+    if alife() == nil then return end
+    local now = time_global()
+    if (last_reply[actor_id] or -MIN_REPLY_MS) + MIN_REPLY_MS > now then return end
+    last_reply[actor_id] = now
+    local car_id = tonumber(payload)
+    local car, obj = get_car(car_id)
+    local who = level.object_by_id(actor_id)
+    if not car or not who then return end
+    if who:position():distance_to(obj:position()) > RANGE then return end
+    local line = state_line(actor_id, car_id, car)
+    if line then coop_net.send(TAG_ST, line) end
+end
+
+-- client: called by the engine from CCar::ServiceApply when the window of a client asks for a repair
+function client_apply(car_id, slot, item_id)
+    local uses = -1
+    local item = level.object_by_id(item_id)
+    if item and has_portions(item:section()) then
+        local ok, u = pcall(function() return item:get_remaining_uses() end)
+        if ok and u then uses = u end
+    end
+    coop_net.send_host(TAG_APPLY, string.format("%d,%d,%d,%d", car_id, slot, item_id, uses))
+    L(string.format("[coop-carsvc] apply request car=%d slot=%d item=%d uses=%d", car_id, slot, item_id, uses))
+end
+
+-- host: a client asks for a repair
+local function on_apply(actor_id, payload)
+    if alife() == nil then return end
+    local c, s, i, u = string.match(payload, "^(%d+),(%d+),(%d+),(%-?%d+)$")
+    if not c then return end
+    local car_id, slot, item_id, uses_in = tonumber(c), tonumber(s), tonumber(i), tonumber(u)
+    local now = time_global()
+    if (last_apply[actor_id] or -MIN_APPLY_MS) + MIN_APPLY_MS > now then return end
+    last_apply[actor_id] = now
+    local car, obj = get_car(car_id)
+    local who = level.object_by_id(actor_id)
+    local ok = false
+    local uses_after = 0
+    if car and who and slot >= 0 and slot <= 4 and who:position():distance_to(obj:position()) <= RANGE then
+        local item = level.object_by_id(item_id)
+        local section = item and item:section()
+        local before = 0
+        if item and has_portions(section) then
+            before = (uses_in and uses_in > 0) and uses_in or item:get_remaining_uses()
+            pcall(function() item:set_remaining_uses(before) end) -- the host copy of the item does not know the portions of the client
+        end
+        local cok, res = pcall(function() return car:coop_service_apply_for(actor_id, slot, item_id) end)
+        ok = cok and res and true or false
+        if ok and before > 1 then uses_after = before - 1 end -- the same rule as ServiceApply: more than one portion left -> one is taken, else the item is destroyed
+    end
+    L(string.format("[coop-carsvc] host apply actor=%d car=%d slot=%d item=%d uses_in=%d -> ok=%s uses_after=%d", actor_id, car_id, slot, item_id, uses_in or -1, tostring(ok), uses_after))
+    coop_net.send(TAG_RES, string.format("%d;%d;%d;%d;%d;%d", actor_id, car_id, slot, item_id, ok and 1 or 0, uses_after))
+    if car then
+        local line = state_line(actor_id, car_id, car)
+        if line then coop_net.send(TAG_ST, line) end
+    end
+end
+
+-- client: the answer of the host to a repair
+local function on_result(payload)
+    if alife() ~= nil or not db.actor then return end
+    local v = {}
+    for s in string.gmatch(payload, "[^;]+") do v[#v + 1] = tonumber(s) end
+    if #v ~= 6 or v[1] ~= db.actor:id() then return end
+    L(string.format("[coop-carsvc] apply answer car=%d slot=%d item=%d ok=%d uses_after=%d", v[2], v[3], v[4], v[5], v[6]))
+    if v[5] == 1 then
+        if v[6] > 0 then
+            local item = level.object_by_id(v[4])
+            if item then pcall(function() item:set_remaining_uses(v[6]) end) end
+        end
+    else
+        pcall(function()
+            db.actor:give_game_news(game.translate_string("st_tip"), "The service request was not accepted by the host", "pf_news_item_received", 0, 3500)
+        end)
+    end
+end
+
+-- COOP: fuel1 - client: called by the engine from CCar::ServiceTransferFuel (refuel from the inventory menu, drain button of the window)
+function client_fuel(car_id, item_id, request, drain)
+    coop_net.send_host(TAG_FUEL, string.format("%d,%d,%.3f,%d", car_id, item_id, request, drain and 1 or 0))
+    L(string.format("[coop-carsvc] fuel request car=%d item=%d request=%.2f drain=%s", car_id, item_id, request, tostring(drain)))
+end
+
+-- COOP: fuel1 - host: a client asks for a fuel transfer between a canister of its inventory and a car
+local function on_fuel(actor_id, payload)
+    if alife() == nil then return end
+    local c, i, r, d = string.match(payload, "^(%d+),(%d+),([%d%.]+),([01])$")
+    if not c then return end
+    local car_id, item_id, req, drain = tonumber(c), tonumber(i), tonumber(r), d == "1"
+    local now = time_global()
+    if (last_fuel[actor_id] or -MIN_FUEL_MS) + MIN_FUEL_MS > now then return end
+    last_fuel[actor_id] = now
+    local car, obj = get_car(car_id)
+    local who = level.object_by_id(actor_id)
+    local moved = 0
+    if car and who and req and req > 0 and who:position():distance_to(obj:position()) <= RANGE then
+        local ok, res = pcall(function() return car:coop_service_fuel_for(actor_id, item_id, req, drain) end)
+        if ok and res then moved = res end
+        if not ok then L("[coop-carsvc] fuel error: " .. tostring(res)) end
+    end
+    local item = level.object_by_id(item_id)
+    local litres = -1
+    if item then
+        local ok, v = pcall(function() return item:fuel_canister_litres() end)
+        if ok and v then litres = v end
+    end
+    local fuel = car and car.fuel or -1
+    L(string.format("[coop-carsvc] host fuel actor=%d car=%d item=%d request=%.2f drain=%s -> moved=%.2f litres=%.2f fuel=%.2f",
+        actor_id, car_id, item_id, req or -1, tostring(drain), moved, litres, fuel))
+    coop_net.send(TAG_FRES, string.format("%d;%d;%d;%.3f;%.3f;%.3f", actor_id, car_id, item_id, moved, litres, fuel))
+    if car then
+        local line = state_line(actor_id, car_id, car)
+        if line then coop_net.send(TAG_ST, line) end
+    end
+end
+
+-- COOP: fuel1 - client: the answer of the host; its numbers are the truth (the client showed the expected ones at once)
+local function on_fuel_result(payload)
+    if alife() ~= nil or not db.actor then return end
+    local v = {}
+    for s in string.gmatch(payload, "[^;]+") do v[#v + 1] = tonumber(s) end
+    if #v ~= 6 or v[1] ~= db.actor:id() then return end
+    L(string.format("[coop-carsvc] fuel answer car=%d item=%d moved=%.2f litres=%.2f fuel=%.2f", v[2], v[3], v[4], v[5], v[6]))
+    local item = level.object_by_id(v[3])
+    if item and v[5] >= 0 then
+        pcall(function()
+            if math.abs(item:weight() - v[5]) > 0.005 then item:set_weight(v[5]) end
+        end)
+    end
+    local car = get_car(v[2])
+    if car and v[6] >= 0 then pcall(function() car.fuel = v[6] end) end
+    if v[4] <= 0 then
+        pcall(function()
+            db.actor:give_game_news(game.translate_string("st_tip"), "The fuel transfer was not accepted by the host", "pf_news_item_received", 0, 3500)
+        end)
+    end
+end
+
+-- COOP: fuel2 - host: after EVERY successful fuel transfer (the host's own or one done for a client) tell all clients the new litres of the canister and the
+-- fuel of the car. The copy of the canister on a client keeps the weight of its spawn (20 L) and only the client that asked got an answer (svcfuelres).
+local TAG_FITEM = "svcfuelitem"
+function host_fuel_changed(car_id, item_id, litres, fuel)
+    if alife() == nil or not coop_net then return end
+    coop_net.send(TAG_FITEM, string.format("%d;%d;%.3f;%.3f", car_id, item_id, litres, fuel))
+    L(string.format("[coop-carsvc] fuel2 host broadcast car=%d item=%d litres=%.2f fuel=%.2f", car_id, item_id, litres, fuel))
+end
+
+-- COOP: fuel2 - client: the litres of ANY canister and the fuel of ANY car are the numbers of the host
+local function on_fuel_item(payload)
+    if alife() ~= nil or not db.actor then return end
+    local v = {}
+    for s in string.gmatch(payload, "[^;]+") do v[#v + 1] = tonumber(s) end
+    if #v ~= 4 then return end
+    local item = level.object_by_id(v[2])
+    if item and v[3] >= 0 then
+        pcall(function()
+            if math.abs(item:weight() - v[3]) > 0.005 then item:set_weight(v[3]) end
+        end)
+    end
+    local car = get_car(v[1])
+    if car and v[4] >= 0 then pcall(function() car.fuel = v[4] end) end
+    L(string.format("[coop-carsvc] fuel2 client got car=%d item=%d litres=%.2f fuel=%.2f item=%s car=%s", v[1], v[2], v[3], v[4], tostring(item ~= nil), tostring(car ~= nil)))
+end
+
+-- COOP: fuel1 - both sides: Kord's pf_vehicle_fuel.script asks alife():object(id) for the section and the owner of the canister. For an item that is not in the
+-- A-Life registry (host) or for any item (client: no A-Life) the answer comes from the game object. Only the name alife inside THAT script is replaced.
+local function ensure_fuel_hook()
+    if fuel_hooked then return end
+    local ok, err = pcall(function()
+        local pf = pf_vehicle_fuel
+        if not pf or not pf.use_canister then return end
+        local real_alife = alife
+        pf.alife = function()
+            local real = real_alife()
+            return {
+                object = function(self, id, flag)
+                    local o = real and real:object(id, flag)
+                    if o then return o end
+                    local go = id and level.object_by_id(id)
+                    if not go then return nil end
+                    local p = go:parent()
+                    if shim_log_n < 6 then
+                        shim_log_n = shim_log_n + 1
+                        L(string.format("[coop-carsvc] fuel shim: item=%d section=%s parent=%s", id, tostring(go:section()), tostring(p and p:id())))
+                    end
+                    return { section_name = function() return go:section() end, parent_id = p and p:id() or 65535 }
+                end,
+            }
+        end
+        fuel_hooked = true
+    end)
+    if fuel_hooked or not ok then L("[coop-carsvc] fuel hook: " .. tostring(ok) .. " " .. tostring(err)) end
+end
+
+local function ensure_registered()
+    if registered then return end
+    registered = true
+    coop_net.register(TAG_ST, on_state)
+    coop_net.register(TAG_RES, on_result)
+    coop_net.register_client(TAG_REQ, on_request)
+    coop_net.register_client(TAG_APPLY, on_apply)
+    coop_net.register(TAG_FRES, on_fuel_result) -- COOP: fuel1
+    coop_net.register(TAG_FITEM, on_fuel_item) -- COOP: fuel2
+    coop_net.register_client(TAG_FUEL, on_fuel) -- COOP: fuel1
+end
+
+-- client: the window is opened by the engine (CCar::Use -> pf_vehicle_service.show(id)); remember the car and ask at once, then keep asking
+local function ensure_hook()
+    if hooked then return end
+    local ok, err = pcall(function()
+        local svc = pf_vehicle_service
+        if not svc or not svc.show then return end
+        local orig = svc.show
+        svc.show = function(id)
+            watch_id, watch_t0, next_poll = id, time_global(), time_global() + POLL_MS
+            coop_net.send_host(TAG_REQ, tostring(id))
+            return orig(id)
+        end
+        hooked = true
+    end)
+    if hooked or not ok then L("[coop-carsvc] show hook: " .. tostring(ok) .. " " .. tostring(err)) end
+end
+
+-- called every frame from coop_actor_binder:update (local player)
+function tick()
+    ensure_registered()
+    ensure_fuel_hook() -- COOP: fuel1 (host and client)
+    if alife() ~= nil then return end -- the host answers, only a client asks
+    ensure_hook()
+    if not watch_id then return end
+    local now = time_global()
+    if not level.main_input_receiver() and now - watch_t0 > 2000 then
+        watch_id = nil
+        return
+    end
+    if now >= next_poll then
+        next_poll = now + POLL_MS
+        coop_net.send_host(TAG_REQ, tostring(watch_id))
+    end
+end

@@ -1,0 +1,65 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<string_table>
+  <!-- COOP: coop menu (coopui1) -->
+  <string id="pf_fa_coop">
+    <text>CO-OP</text>
+  </string>
+  <string id="pf_fa_coop_title">
+    <text>CO-OP</text>
+  </string>
+  <string id="pf_fa_coop_ip_label">
+    <text>HOST ADDRESS (IP)</text>
+  </string>
+  <string id="pf_fa_coop_nick_label">
+    <text>NICK (OPTIONAL)</text>
+  </string>
+  <string id="pf_fa_coop_host">
+    <text>CREATE</text>
+  </string>
+  <string id="pf_fa_coop_load">
+    <text>LOAD</text>
+  </string>
+  <string id="pf_fa_coop_delete">
+    <text>DELETE</text>
+  </string>
+  <string id="pf_fa_coop_join">
+    <text>JOIN</text>
+  </string>
+  <string id="pf_fa_coop_hint">
+    <text>Create: a new world, you are the host. Load: host from the selected save. Join: enter the host IP address (for example from Radmin VPN). Nick: Latin letters, digits, _ - . (up to 20 signs). If the nick field is empty, the nick is taken from the Windows user name.</text>
+  </string>
+  <string id="pf_fa_coop_bad_ip">
+    <text>Enter the host address.</text>
+  </string>
+  <string id="pf_fa_coop_bad_nick">
+    <text>Nick: only Latin letters, digits, _ - . and at most 20 signs. Or leave the field empty.</text>
+  </string>
+  <string id="pf_fa_coop_pick_save">
+    <text>Select a save in the list.</text>
+  </string>
+  <string id="pf_fa_coop_no_saves">
+    <text>No coop saves yet.</text>
+  </string>
+  <string id="pf_fa_coop_bad_save">
+    <text>The save file is damaged or from another game version.</text>
+  </string>
+  <string id="pf_fa_coop_save_ok">
+    <text>The save file is fine.</text>
+  </string>
+  <string id="pf_fa_coop_size">
+    <text>Size</text>
+  </string>
+  <string id="pf_fa_coop_kb">
+    <text>KB</text>
+  </string>
+  <string id="pf_fa_coop_data_yes">
+    <text>Players data: present</text>
+  </string>
+  <string id="pf_fa_coop_data_no">
+    <text>Players data: missing</text>
+  </string>
+  <!-- COOP: loadbtn1 -->
+  <string id="pf_fa_coop_load_confirm">
+    <text>Load this save? All players will be disconnected and unsaved progress will be lost. Save:</text>
+  </string>
+</string_table>

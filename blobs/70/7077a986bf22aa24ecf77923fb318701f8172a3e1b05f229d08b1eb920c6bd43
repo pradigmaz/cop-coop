@@ -1,0 +1,113 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<string_table>
+  <!-- COOP: texts of the group journey (edit 42 of apply_coop_patch.ps1). %s = a name or a number, see impl.coop_text -->
+  <string id="coop_pf_client_no_beacon">
+    <text>Co-op: a client cannot place a radio beacon yet.</text>
+  </string>
+  <string id="coop_pf_not_ready">
+    <text>Co-op: the beacon journey is not ready yet.</text>
+  </string>
+  <string id="coop_pf_cannot_travel">
+    <text>Co-op: you cannot travel now.</text>
+  </string>
+  <string id="coop_pf_leave_vehicle">
+    <text>Co-op: leave the vehicle first (a journey by vehicle is not ready yet).</text>
+  </string>
+  <string id="coop_pf_busy_prepare">
+    <text>Co-op: a journey is already being prepared.</text>
+  </string>
+  <string id="coop_pf_group_far">
+    <text>Co-op: the whole group must stand within %s m of the player who starts the journey (too far: %s).</text>
+  </string>
+  <string id="coop_pf_cancel_cannot">
+    <text>Co-op: the journey was cancelled: a player cannot go now.</text>
+  </string>
+  <string id="coop_pf_cancel_noanswer">
+    <text>Co-op: the journey was cancelled: no answer from %s.</text>
+  </string>
+  <string id="coop_pf_busy_underway">
+    <text>Co-op: a journey is already under way.</text>
+  </string>
+  <string id="coop_pf_starter_chooses">
+    <text>Co-op: the player who started the journey chooses.</text>
+  </string>
+  <string id="coop_pf_only_starter_chooses">
+    <text>Co-op: only the player who started the journey chooses.</text>
+  </string>
+  <string id="coop_pf_only_driver">
+    <text>Co-op: only the driver can start a journey by car.</text>
+  </string>
+  <string id="coop_pf_only_host_driver">
+    <text>Co-op: for now a journey by car can be started only by the host behind the wheel.</text>
+  </string>
+  <string id="coop_pf_same_car">
+    <text>Co-op: everybody must sit in the same car for a journey by car (%s does not).</text>
+  </string>
+  <string id="coop_pf_foot_leave_car">
+    <text>Co-op: a journey on foot: everybody must leave the car first (or everybody must sit in one car and the driver starts it).</text>
+  </string>
+  <string id="coop_pf_car_failed">
+    <text>Co-op: the journey by car could not start.</text>
+  </string>
+  <!-- COOP: the tab "Cooperative" of the options window and the nicks of the players (patch_nametags1.ps1) -->
+  <string id="coop_opt_tab">
+    <text>COOPERATIVE</text>
+  </string>
+  <string id="coop_opt_nametags">
+    <text>Show player nicknames</text>
+  </string>
+  <string id="coop_opt_nametags_hint">
+    <text>Nickname above the heads of other players: sharp in a direct line of sight, fainter behind a wall or terrain, smaller with distance, hidden beyond 50 m. This setting affects only your own game.</text>
+  </string>
+  <!-- COOP: furnghost3 - the second tick box of the tab "Cooperative" (patch_furnghost3.ps1) -->
+  <string id="coop_opt_furnghost">
+    <text>Show players' furniture ghosts</text>
+  </string>
+  <string id="coop_opt_furnghost_hint">
+    <text>Half-transparent model of the furniture another player is placing or moving right now: visible while they choose the spot, hidden beyond 80 m. Your own preview is not affected. This setting affects only your own game.</text>
+  </string>
+  <!-- COOP: seats6 - the third tick box of the tab "Cooperative" (patch_seats6_ui.ps1) -->
+  <string id="coop_opt_carfov">
+    <text>Lock the field of view in vehicles</text>
+  </string>
+  <string id="coop_opt_carfov_hint">
+    <text>In any vehicle (driver, passenger or gunner) your field of view is locked at 60, so the camera does not pass through the body of the car. When you leave, your own value is back. This setting affects only your own game.</text>
+  </string>
+  <!-- COOP: votel1 - the autosave and the vote for loading a save (F9), sliders of the tab "Cooperative" -->
+  <string id="coop_opt_autosave">
+    <text>Autosave, minutes</text>
+  </string>
+  <string id="coop_opt_autosave_hint">
+    <text>Host only. Every N minutes the world and the players are saved into the slots autosave_1, autosave_2, autosave_3 in turn: the oldest one is replaced, your own saves are not touched. The autosave waits while a client is joining. 0 turns it off.</text>
+  </string>
+  <string id="coop_opt_recperiod">
+    <text>Player record snapshot, seconds</text>
+  </string>
+  <string id="coop_opt_recperiod_hint">
+    <text>Host only. How often the host refreshes the record of every player (items, position, parameters): a player returns to the world with it after leaving or a crash. A smaller number gives a fresher record at a slightly higher load.</text>
+  </string>
+  <string id="coop_vote_ask">
+    <text>The host proposes to load the save: %s\nIf the majority agrees, the world restarts for everybody and unsaved progress is lost. No answer counts as "no". You have 60 seconds.</text>
+  </string>
+  <string id="coop_vote_started_host">
+    <text>The vote to load the save %s has started: waiting for the players (up to 60 seconds).</text>
+  </string>
+  <string id="coop_vote_countdown">
+    <text>Loading the save %s in 5 seconds. You will rejoin the host automatically; if that fails, join again by hand.</text>
+  </string>
+  <string id="coop_vote_countdown_host">
+    <text>The vote passed. Loading the save %s in 5 seconds. Press F9 again to cancel.</text>
+  </string>
+  <string id="coop_load_countdown_host">
+    <text>Loading the save %s in 5 seconds. Press F9 again to cancel.</text>
+  </string>
+  <string id="coop_vote_cancelled">
+    <text>Loading of the save cancelled.</text>
+  </string>
+  <string id="coop_vote_busy">
+    <text>A vote is already running.</text>
+  </string>
+  <string id="coop_vote_no_saves">
+    <text>There are no saves to load.</text>
+  </string>
+</string_table>

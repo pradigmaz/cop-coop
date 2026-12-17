@@ -1,0 +1,716 @@
+-- COOP (furnstate2 = furnstate1 + doors + temporary mask diagnostics): H4 furniture state mirror (lights, fans, TVs, radios, doors) between the host and the clients.
+-- Problem: Kord keeps the state of every furniture object in a local Lua table (pf_hf_furniture, data[id]) and pf_hf_furniture.state(id) answers only
+-- where an A-Life exists (the host). A client has no state at all: lamps never light, the radio window and the TV switch fail with a Lua error.
+-- Design (agreed with Nikita 2026-12-03, "general mirror"; protocol: manifest 1.20, research part 3):
+--  * Host: Kord's own table stays the only truth. The host polls it every POLL_MS, broadcasts what changed ("furnstate") and, every SNAP_MS or when a client
+--    asks ("furnreq"), the whole non-default state ("furnsnap", chunked: coop_net has no send-to-one, a late joiner reads the next broadcast).
+--  * Client: the field pf_hf_furniture.state is replaced (a field of the script table, so every caller of Kord sees it, also by the short name) by a proxy
+--    over a local mirror table. Reads come from the mirror; a write goes to the mirror at once and, for the whitelisted keys of the kind of the object, is
+--    queued to the host ("furnset"). The host validates it, writes it into Kord's table and answers EVERYBODY with the resulting values, so a refused
+--    change is corrected. A write into an unset key (nil) is never sent: it is an initialisation (the mirror is seeded with the defaults of Kord).
+--  * Radio: pf_hf_media.update_radio runs in "auto mode" on a client: what it writes (normalisation, personal_error, the automatic next track) is never
+--    sent, and when a track has ended the client waits up to WAIT_TRACK_MS for the host to move on (the host decides; shuffle stays consistent).
+--  * Mirrored: kind light (is_on, light_mode), fan and TV (is_on), radio (is_on, channel, volume, collection, track, track_revision, repeat_track, play_order).
+--  * Doors (furnstate2): a SLIDING door keeps its real state in own.door_closed (use flips it, advance() animates door_time), so it goes through the same mirror.
+--    A HINGED door (pf_hf_doors, ph_door scheme) is the other way round: own.door_closed is only a reflection of the real hinge, written by the binder every frame.
+--    So the host is the only one who may move it: a client's use (pf_hf_doors.use and the ph_door use callback, only for furniture doors) is turned into a
+--    request ("furndoor", the id) and does nothing locally; the host does the real use; the resulting door_closed is mirrored like any key and every client
+--    moves its own hinge to it (client_door_tick: at most DOOR_MAX_TRY uses per value, DOOR_RETRY_MS apart, so a locked door cannot loop).
+--    Not mirrored (state() answers nil on a client as before): campfires, stoves, workbench, stash, piano, condition / last_time, doors that are not furniture.
+-- Late joiner: asks the host ("furnreq") until the first complete snapshot has arrived.
+
+local TAG_SET, TAG_STATE, TAG_SNAP, TAG_REQ = "furnset", "furnstate", "furnsnap", "furnreq"
+local TAG_DOOR = "furndoor" -- COOP: furnstate2: client -> host, the id of a hinged door the client used
+local DOORS = true -- COOP: furnstate2: false = hinged doors stay local as before (kill switch)
+local DOOR_CHECK_MS, DOOR_RETRY_MS, DOOR_MAX_TRY = 250, 1500, 3 -- client: how it moves its hinge to the host value
+local DOOR_REQ_MIN_MS, DOOR_HOST_MIN_MS, DOOR_RANGE = 300, 400, 8 -- client: one request per door; host: one use per door; host: the player must be this close (m)
+local POLL_MS = 200 -- host: how often Kord's table is compared with what the clients were told
+local SNAP_MS = 15000 -- host: snapshot period
+local FLUSH_MS = 100 -- client: queued writes leave at most this often (a volume slider writes every frame)
+local WAIT_TRACK_MS = 3000 -- client: how long a finished track waits for the host
+local SNAP_CHUNK = 1100 -- characters of records in one message (the host -> clients limit is about 7000, client -> host 900)
+local MAX_SET_PER_SEC = 40 -- host: messages from one client
+local REQ_MIN_MS = 3000 -- host: a requested snapshot at most this often
+
+local function L(text)
+    pcall(function()
+        local f = io.open(getFS():update_path("$logs$", "coop_lua.log"), "a")
+        if f then
+            f:write(text .. "\n")
+            f:close()
+        end
+    end)
+end
+local function now() return time_global() end
+
+-- ---------------------------------------------------------------- keys, defaults, wire format
+local KEYS = {
+    is_on = "b", light_mode = "s", channel = "n", volume = "n", collection = "s", track = "n", track_revision = "n", repeat_track = "b", play_order = "s", door_closed = "b"
+}
+local ORDER = { "is_on", "light_mode", "channel", "volume", "collection", "track", "track_revision", "repeat_track", "play_order", "door_closed" }
+local K_LIGHT = { list = { "is_on", "light_mode" } }
+local K_SWITCH = { list = { "is_on" } }
+local K_RADIO = { list = { "is_on", "channel", "volume", "collection", "track", "track_revision", "repeat_track", "play_order" } }
+local K_SLIDE = { list = { "door_closed" } } -- COOP: furnstate2: sliding door, the key is the command (settable by clients)
+local K_HINGE = { list = { "door_closed" }, host_only = true, drop = { door_closed = true } } -- COOP: furnstate2: hinged door, only the host moves it
+for _, K in ipairs({ K_LIGHT, K_SWITCH, K_RADIO, K_SLIDE, K_HINGE }) do
+    K.set = {}
+    for _, key in ipairs(K.list) do K.set[key] = (not K.host_only) or nil end
+end
+
+local kinds_cache, defaults_cache = {}, {}
+local function keys_for(section)
+    local K = kinds_cache[section]
+    if K == nil then
+        K = false
+        local def = pf_hf_furniture.definition(section)
+        local kind = def and def.kind
+        if kind == "light" then K = K_LIGHT
+        elseif kind == "radio" then K = K_RADIO
+        elseif kind == "fan" then K = K_SWITCH
+        elseif kind == "door" then K = def.sliding and K_SLIDE or K_HINGE -- COOP: furnstate2
+        elseif pf_hf_online_tv.is_tv(section) then K = K_SWITCH end
+        kinds_cache[section] = K
+    end
+    return K or nil
+end
+-- the values Kord's state() and light_mode() / radio_selection() start with (pf_hf_furniture.script: state, light_mode; pf_hf_media.script: radio_selection)
+local function defaults_for(section, K)
+    local d = defaults_cache[section]
+    if d then return d end
+    d = {}
+    for _, key in ipairs(K.list) do
+        if key == "is_on" then d.is_on = false
+        elseif key == "channel" then d.channel = 1
+        elseif key == "volume" then d.volume = 0.5
+        elseif key == "collection" then d.collection = "yanov"
+        elseif key == "track" then d.track = 1
+        elseif key == "track_revision" then d.track_revision = 0
+        elseif key == "repeat_track" then d.repeat_track = false
+        elseif key == "door_closed" then d.door_closed = true -- COOP: furnstate2 (Kord: own.door_closed ~= false)
+        elseif key == "play_order" then d.play_order = "ordered"
+        elseif key == "light_mode" then
+            local def = pf_hf_furniture.definition(section)
+            d.light_mode = (def and def.light and def.light.has_shadows == "false") and "static" or "dynamic"
+        end
+    end
+    defaults_cache[section] = d
+    return d
+end
+local function values_of(own, K, d)
+    local out = {}
+    for _, key in ipairs(K.list) do
+        local v = own[key]
+        if v == nil then v = d[key] end
+        out[key] = v
+    end
+    return out
+end
+
+local function enc(kind, v)
+    if kind == "b" then return v and "1" or "0" end
+    if kind == "n" then
+        if v == math.floor(v) then return string.format("%d", v) end
+        return string.format("%.3f", v)
+    end
+    return tostring(v)
+end
+local function dec(kind, s)
+    if kind == "b" then
+        if s == "1" then return true elseif s == "0" then return false end
+        return nil
+    end
+    if kind == "n" then
+        local x = tonumber(s)
+        if x == nil or x ~= x or x == math.huge or x == -math.huge then return nil end
+        return x
+    end
+    if s ~= nil and s ~= "" and #s <= 32 and not string.find(s, "[^%w_%-]") then return s end
+    return nil
+end
+local function sane(key, v)
+    if key == "volume" then return v >= 0 and v <= 1 end
+    if key == "channel" then return v >= 1 and v <= 64 and v == math.floor(v) end
+    if key == "track" then return v >= 0 and v <= 100000 and v == math.floor(v) end
+    if key == "track_revision" then return v >= 0 and v <= 1073741824 and v == math.floor(v) end
+    if key == "light_mode" then return v == "dynamic" or v == "static" end
+    if key == "play_order" then return v == "ordered" or v == "shuffle" end
+    return true
+end
+-- record = "<id>;key=value;key=value", records of one message are separated by "/"
+local function enc_record(id, tbl)
+    local parts = { tostring(id) }
+    for _, k in ipairs(ORDER) do
+        local v = tbl[k]
+        if v ~= nil then parts[#parts + 1] = k .. "=" .. enc(KEYS[k], v) end
+    end
+    return table.concat(parts, ";")
+end
+-- returns id, valid values, names of all whitelisted keys that were named (valid or not)
+local function dec_record(text)
+    local id_s, rest = string.match(text or "", "^(%d+);?(.*)$")
+    local id = tonumber(id_s)
+    if not id then return nil end
+    local vals, names = {}, {}
+    for k, v in string.gmatch(rest, "([%w_]+)=([^;]*)") do
+        local kind = KEYS[k]
+        if kind then
+            names[k] = true
+            local val = dec(kind, v)
+            if val ~= nil and sane(k, val) then vals[k] = val end
+        end
+    end
+    return id, vals, names
+end
+-- joins records into messages of at most SNAP_CHUNK characters
+local function chunk_records(recs)
+    local chunks, cur, len = {}, {}, 0
+    for _, r in ipairs(recs) do
+        if len + #r + 1 > SNAP_CHUNK and #cur > 0 then
+            chunks[#chunks + 1] = table.concat(cur, "/")
+            cur, len = {}, 0
+        end
+        cur[#cur + 1] = r
+        len = len + #r + 1
+    end
+    if #cur > 0 then chunks[#chunks + 1] = table.concat(cur, "/") end
+    return chunks
+end
+
+-- ---------------------------------------------------------------- host
+local host = { last = {}, rate = {}, epoch = 0, next_poll = 0, next_snap = 0, req_at = -100000, door_at = {} }
+
+local function host_data()
+    local t = {}
+    pf_hf_furniture.save_state(t) -- Kord's own function: storage.pf_hf_furniture = data (the table changes with load_state, so it is read every time)
+    return t.pf_hf_furniture
+end
+
+local function host_poll()
+    local data = host_data()
+    if type(data) ~= "table" then return end
+    local changes = {}
+    for id, own in pairs(data) do
+        if type(id) == "number" and type(own) == "table" and own.section then
+            local K = keys_for(own.section)
+            if K then
+                local d = defaults_for(own.section, K)
+                local cur = values_of(own, K, d)
+                local last = host.last[id] or d -- first sight: what a client assumes without any message are the defaults
+                local diff
+                for _, k in ipairs(K.list) do
+                    if cur[k] ~= last[k] then
+                        diff = diff or {}
+                        diff[k] = cur[k]
+                    end
+                end
+                host.last[id] = cur
+                if diff then changes[#changes + 1] = enc_record(id, diff) end
+            end
+        end
+    end
+    for id in pairs(host.last) do
+        if data[id] == nil then host.last[id] = nil end -- forgotten (picked up): the next snapshot resets it on the clients
+    end
+    for _, text in ipairs(chunk_records(changes)) do
+        coop_net.send(TAG_STATE, text)
+    end
+end
+
+local function host_snapshot()
+    local data = host_data()
+    if type(data) ~= "table" then return end
+    local recs = {}
+    for id, own in pairs(data) do
+        if type(id) == "number" and type(own) == "table" and own.section then
+            local K = keys_for(own.section)
+            if K then
+                local d = defaults_for(own.section, K)
+                local cur = values_of(own, K, d)
+                local nondefault = false
+                for _, k in ipairs(K.list) do
+                    if cur[k] ~= d[k] then nondefault = true break end
+                end
+                if nondefault then recs[#recs + 1] = enc_record(id, cur) end
+            end
+        end
+    end
+    local chunks = chunk_records(recs)
+    if #chunks == 0 then chunks[1] = "" end -- an empty snapshot still closes the epoch: everything is at its defaults
+    host.epoch = host.epoch % 1000 + 1
+    for i, text in ipairs(chunks) do
+        coop_net.send(TAG_SNAP, host.epoch .. "," .. i .. "," .. #chunks .. "," .. text)
+    end
+end
+
+-- COOP: furnstate3. Kord's sliding door moves its leaf only for doors in its local "moving" list, and only use() (on the machine that clicked) and the
+-- first initialize() fill that list. A door_closed that arrives over the network changes the state but the leaf stays where it is. binder.ready=false makes
+-- the binder's own update() run initialize() again: it reads door_closed/door_time and starts the move itself (no toggling, no range check).
+-- Called only when the value really changed; a hinged door or anything else that is not a sliding door returns at once.
+local function kick_sliding(id)
+    local ok, err = pcall(function()
+        local object = level.object_by_id(id)
+        if not object then return end
+        local def = pf_hf_furniture.definition(object:section())
+        if not def or def.kind ~= "door" or not def.sliding then return end
+        local b = object:binded_object()
+        if b and b.ready == true then
+            b.ready = false
+        end
+    end)
+end
+
+local function host_on_set(actor_id, payload)
+    if alife() == nil then return end
+    local t = now()
+    local r = host.rate[actor_id]
+    if not r or t - r.t0 >= 1000 then
+        r = { t0 = t, n = 0 }
+        host.rate[actor_id] = r
+    end
+    r.n = r.n + 1
+    if r.n > MAX_SET_PER_SEC then return end
+    local id, vals, names = dec_record(payload)
+    if not id then return end
+    local own = pf_hf_furniture.state(id)
+    if type(own) ~= "table" or not own.section then return end
+    local K = keys_for(own.section)
+    if not K then return end
+    local answer = {}
+    for k in pairs(names) do
+        if K.set[k] then
+            if vals[k] ~= nil then
+                local was = own[k]
+                own[k] = vals[k]
+                if k == "door_closed" and was ~= vals[k] then kick_sliding(id) end -- COOP: furnstate3
+            end
+            answer[k] = true -- the host value goes to everybody, whether the change was applied or refused
+        end
+    end
+    if next(answer) == nil then return end
+    local d = defaults_for(own.section, K)
+    local cur = values_of(own, K, d)
+    local last = host.last[id]
+    if not last then
+        last = {}
+        for k, v in pairs(d) do last[k] = v end
+        host.last[id] = last
+    end
+    local reply = {}
+    for k in pairs(answer) do
+        reply[k] = cur[k]
+        last[k] = cur[k] -- the polling must not send it a second time; other keys stay pending for it
+    end
+    coop_net.send(TAG_STATE, enc_record(id, reply))
+end
+
+local function host_on_req(actor_id, payload)
+    if alife() == nil then return end
+    local t = now()
+    if t - host.req_at < REQ_MIN_MS then return end
+    host.req_at = t
+    host.next_snap = t + SNAP_MS
+    host_snapshot()
+end
+
+-- COOP: furnstate2. A client used a hinged door: the host does the real use, the new door_closed goes out with the next poll (like any other change)
+local function host_on_door(actor_id, payload)
+    if alife() == nil then return end
+    local t = now()
+    local r = host.rate[actor_id]
+    if not r or t - r.t0 >= 1000 then
+        r = { t0 = t, n = 0 }
+        host.rate[actor_id] = r
+    end
+    r.n = r.n + 1
+    if r.n > MAX_SET_PER_SEC then return end
+    local id = tonumber(string.match(payload or "", "^(%d+)$"))
+    if not id then return end
+    local last = host.door_at[id]
+    if last and t - last < DOOR_HOST_MIN_MS then return end
+    local object = level.object_by_id(id)
+    if not object then return end
+    local def = pf_hf_furniture.definition(object:section())
+    if not def or def.kind ~= "door" or def.sliding then return end
+    local who = level.object_by_id(actor_id)
+    if who and object:position():distance_to(who:position()) > DOOR_RANGE then return end
+    host.door_at[id] = t
+    local ok, res = pcall(pf_hf_doors.use, object, db.actor)
+end
+
+local function host_tick()
+    local t = now()
+    if t >= host.next_poll then
+        host.next_poll = t + POLL_MS
+        host_poll()
+    end
+    if t >= host.next_snap then
+        host.next_snap = t + SNAP_MS
+        host_snapshot()
+    end
+end
+
+-- ---------------------------------------------------------------- client
+local cl = { mirror = {}, proxies = {}, pending = {}, last_host = {}, auto = 0, next_flush = 0, req_next = 0, got_snap = false, chunks = nil,
+    door_want = {}, door_try = {}, door_req_at = {}, door_apply = 0, door_use = nil, next_door = 0, ucb_done = false }
+
+local function mirror_entry(id, section)
+    local e = cl.mirror[id]
+    if not e then
+        e = { condition = 1 }
+        cl.mirror[id] = e
+    end
+    if section and e.section ~= section then
+        e.section = section
+        local K = keys_for(section)
+        if K then
+            local d = defaults_for(section, K)
+            for _, k in ipairs(K.list) do
+                if e[k] == nil then e[k] = d[k] end
+            end
+        end
+    end
+    return e
+end
+
+local function client_write(id, k, v)
+    local e = cl.mirror[id]
+    if not e then return end
+    local Kd = e.section and keys_for(e.section)
+    if Kd and Kd.drop and Kd.drop[k] then return end -- COOP: furnstate2: a hinged door's door_closed written by the local binder is a reflection; the host value must stay in the mirror
+    local old = e[k]
+    e[k] = v
+    if cl.auto > 0 or old == nil or old == v then return end
+    if not KEYS[k] then return end
+    local K = e.section and keys_for(e.section)
+    if not K or not K.set[k] then return end
+    local p = cl.pending[id]
+    if not p then
+        p = {}
+        cl.pending[id] = p
+    end
+    p[k] = v
+end
+
+local function proxy_for(id)
+    local p = cl.proxies[id]
+    if p then return p end
+    p = setmetatable({}, {
+        __index = function(_, k)
+            local e = cl.mirror[id]
+            return e and e[k]
+        end,
+        __newindex = function(_, k, v) client_write(id, k, v) end
+    })
+    cl.proxies[id] = p
+    return p
+end
+
+local function client_state(id)
+    local object = level.object_by_id(id)
+    if not object then return nil end
+    local section = object:section()
+    if not keys_for(section) then return nil end -- campfires, stoves ...: nil as before
+    mirror_entry(id, section)
+    return proxy_for(id)
+end
+
+-- values from the host. A message of the host always wins, also over a fresh write of ours: the host answers a change after it has applied it, so the
+-- answer is the last word (an older message in flight can make a lamp flicker for a round trip, nothing more).
+-- from_snapshot: a value that is the same as the last one the host told us is not applied again (a local deviation, e.g. the next track after the host
+-- stopped answering, stays until the host really changes the key)
+local function apply_values(id, vals, from_snapshot)
+    local e = cl.mirror[id]
+    if not e then
+        e = { condition = 1 }
+        cl.mirror[id] = e
+    end
+    local lh = cl.last_host[id]
+    if not lh then
+        lh = {}
+        cl.last_host[id] = lh
+    end
+    for k, v in pairs(vals) do
+        if k == "door_closed" then cl.door_want[id] = v end -- COOP: furnstate2: what the host says, always (client_door_tick moves the hinge to it)
+        if not from_snapshot or lh[k] ~= v then
+            local was = e[k]
+            e[k] = v
+            if k == "door_closed" and was ~= v then kick_sliding(id) end -- COOP: furnstate3
+        end
+        lh[k] = v
+    end
+end
+
+local function client_on_state(payload)
+    if alife() ~= nil then return end
+    for rec in string.gmatch(payload or "", "[^/]+") do
+        local id, vals = dec_record(rec)
+        if id then apply_values(id, vals, false) end
+    end
+end
+
+local function client_on_snap(payload)
+    if alife() ~= nil then return end
+    local epoch, idx, total, body = string.match(payload or "", "^(%d+),(%d+),(%d+),(.*)$")
+    epoch, idx, total = tonumber(epoch), tonumber(idx), tonumber(total)
+    if not epoch or not idx or not total or total < 1 or idx < 1 or idx > total then return end
+    local c = cl.chunks
+    if not c or c.epoch ~= epoch or c.total ~= total then
+        c = { epoch = epoch, total = total, got = 0, parts = {} }
+        cl.chunks = c
+    end
+    if c.parts[idx] == nil then
+        c.parts[idx] = body
+        c.got = c.got + 1
+    end
+    if c.got < c.total then return end
+    cl.chunks = nil
+    local seen = {}
+    for i = 1, c.total do
+        for rec in string.gmatch(c.parts[i] or "", "[^/]+") do
+            local id, vals = dec_record(rec)
+            if id then
+                seen[id] = true
+                apply_values(id, vals, true)
+            end
+        end
+    end
+    -- what the host did not list is at its defaults
+    for id, e in pairs(cl.mirror) do
+        if not seen[id] and e.section then
+            local K = keys_for(e.section)
+            if K then apply_values(id, defaults_for(e.section, K), true) end
+        end
+    end
+    cl.got_snap = true
+end
+
+local function client_flush()
+    local t = now()
+    if t < cl.next_flush then return end
+    cl.next_flush = t + FLUSH_MS
+    for id, kv in pairs(cl.pending) do
+        local text = enc_record(id, kv)
+        coop_net.send_host(TAG_SET, text)
+        cl.pending[id] = nil
+    end
+end
+
+-- COOP: furnstate2. A hinged door used on a client: nothing locally, the host decides (request)
+local function client_door_request(id)
+    if not id then return false end
+    local t = now()
+    local last = cl.door_req_at[id]
+    if last and t - last < DOOR_REQ_MIN_MS then return true end
+    cl.door_req_at[id] = t
+    coop_net.send_host(TAG_DOOR, tostring(id))
+    return true
+end
+
+local function door_action(id)
+    local st = db.storage and db.storage[id]
+    local a = st and st.ph_door and st.ph_door.door_action
+    if a and a.initialized and a.st and type(a.st.closed) == "boolean" then return a end
+    return nil
+end
+
+-- the host value is the truth: when the local hinge is on the other side, use the door once (the original use of Kord, not our request)
+local function client_door_tick()
+    if not DOORS or not cl.door_use or not cl.got_snap then return end
+    local t = now()
+    if t < cl.next_door then return end
+    cl.next_door = t + DOOR_CHECK_MS
+    for id, want in pairs(cl.door_want) do
+        local a = door_action(id)
+        if a then
+            if a.st.closed == want then
+                cl.door_try[id] = nil
+            else
+                local tr = cl.door_try[id]
+                if not tr or tr.want ~= want then
+                    tr = { want = want, n = 0, at = -100000 }
+                    cl.door_try[id] = tr
+                end
+                if tr.n < DOOR_MAX_TRY and t - tr.at >= DOOR_RETRY_MS then
+                    local object = level.object_by_id(id)
+                    if object then
+                        tr.n = tr.n + 1
+                        tr.at = t
+                        cl.door_apply = cl.door_apply + 1
+                        local ok, err = pcall(cl.door_use, object, db.actor)
+                        cl.door_apply = cl.door_apply - 1
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function client_tick()
+    client_flush()
+    client_door_tick()
+    if not cl.got_snap then
+        local t = now()
+        if t >= cl.req_next then
+            cl.req_next = t + 5000
+            coop_net.send_host(TAG_REQ, "1")
+        end
+    end
+end
+
+-- pf_hf_media.update_radio of Kord, on a client: "auto mode" (its writes are never sent) and the wait for the host after a track has ended
+local function client_update_radio(orig, object, binder, position)
+    local id = object:id()
+    local own = pf_hf_furniture.state(id) -- the proxy
+    if own and binder.radio_sound and not own.repeat_track then
+        local ok, ended = pcall(function() return not binder.radio_sound:playing() end)
+        if ok and ended then
+            local selection = tostring(own.collection) .. ":" .. tostring(own.track) .. ":" .. tostring(own.track_revision or 0)
+            if binder.radio_selection == selection then
+                local t = now()
+                binder.coop_wait_since = binder.coop_wait_since or t
+                if t - binder.coop_wait_since < WAIT_TRACK_MS then return end
+            end
+        end
+    end
+    binder.coop_wait_since = nil
+    cl.auto = cl.auto + 1
+    local ok, err = pcall(orig, object, binder, nil, position)
+    cl.auto = cl.auto - 1
+    if not ok then error(err, 0) end
+end
+
+-- COOP: furnstate2: the use of a hinged door on a client becomes a request to the host: pf_hf_doors.use (Kord's interaction) and the use callback of the ph_door scheme
+local function install_doors_client()
+    if not DOORS then return end
+    local pd = pf_hf_doors
+    if type(pd) == "table" and type(pd.use) == "function" and not pd.coop_furnstate_client then
+        local orig = pd.use
+        cl.door_use = orig
+        pd.use = function(object, actor)
+            if alife() ~= nil or cl.door_apply > 0 then return orig(object, actor) end
+            return client_door_request(object and object:id())
+        end
+        pd.coop_furnstate_client = true
+    end
+    if not cl.ucb_done then
+        local ok, cls = pcall(function() return ph_door.action_door end)
+        if ok and cls then
+            local okr, orig_cb = pcall(function() return cls.use_callback end)
+            if okr and type(orig_cb) == "function" then
+                local okw, errw = pcall(function()
+                    cls.use_callback = function(self, door, actor)
+                        if alife() ~= nil or cl.door_apply > 0 then return orig_cb(self, door, actor) end
+                        local oid, def = nil, nil
+                        pcall(function()
+                            oid = self.object:id()
+                            def = pf_hf_furniture.definition(level.object_by_id(oid):section())
+                        end)
+                        if oid and def and def.kind == "door" and not def.sliding then
+                            client_door_request(oid)
+                            return
+                        end
+                        return orig_cb(self, door, actor)
+                    end
+                end)
+                cl.ucb_done = okw
+                if not okw then L("[coop-furnstate] door use callback hook failed: " .. tostring(errw)) end
+            end
+        end
+    end
+end
+
+local function install_client()
+    local f = pf_hf_furniture
+    if type(f) ~= "table" or type(f.state) ~= "function" or type(f.definition) ~= "function" or type(f.save_state) ~= "function" then
+        error("pf_hf_furniture is not ready")
+    end
+    if type(pf_hf_online_tv) ~= "table" or type(pf_hf_online_tv.is_tv) ~= "function" then error("pf_hf_online_tv is not ready") end
+    if not f.coop_furnstate_client then
+        local orig = f.state
+        f.state = function(id)
+            if alife() ~= nil then return orig(id) end
+            return client_state(id)
+        end
+        f.coop_furnstate_client = true
+    end
+    local m = pf_hf_media
+    if type(m) == "table" and type(m.update_radio) == "function" and not m.coop_furnstate_client then
+        local orig = m.update_radio
+        m.update_radio = function(object, binder, own, position)
+            if alife() ~= nil or own ~= nil then return orig(object, binder, own, position) end -- a vehicle brings its own state
+            return client_update_radio(orig, object, binder, position)
+        end
+        m.coop_furnstate_client = true
+    end
+    local okd, errd = pcall(install_doors_client)
+    if not okd then L("[coop-furnstate] doors install error: " .. tostring(errd)) end
+end
+
+local function install_host()
+    local f = pf_hf_furniture
+    if type(f) ~= "table" or type(f.state) ~= "function" or type(f.definition) ~= "function" or type(f.save_state) ~= "function" then
+        error("pf_hf_furniture is not ready")
+    end
+    if type(pf_hf_online_tv) ~= "table" or type(pf_hf_online_tv.is_tv) ~= "function" then error("pf_hf_online_tv is not ready") end
+end
+
+-- ---------------------------------------------------------------- entry point (called every frame from coop_furn.tick)
+local installed = false
+local tries = 0
+-- COOP: maskfade1. On a coop client Kord's per-frame chain (lz_new_mechanics.actor_on_update_ordered) is cut short by our helmfix: only update_headgear_slot()
+-- runs there, so update_detector_and_fade(now) (detector battery + START and END of the headgear screen fade that headgear_animator_started schedules)
+-- is never called and the screen never darkens (the host calls it every frame). The client calls it here, every frame, in a pcall; 5 errors switch it off.
+local fade = { off = false, errs = 0 }
+local function client_fade_tick()
+    if fade.off or alife() ~= nil or not db.actor then return end
+    local m = lz_nm_equipment
+    if type(m) ~= "table" or type(m.update_detector_and_fade) ~= "function" then return end
+    local ok, err = pcall(m.update_detector_and_fade, time_global())
+    if not ok then
+        fade.errs = fade.errs + 1
+        if fade.errs == 1 then L("[coop-furnstate] maskfade1: update_detector_and_fade failed: " .. tostring(err)) end
+        if fade.errs >= 5 then
+            fade.off = true
+            L("[coop-furnstate] maskfade1: switched off after 5 errors")
+        end
+    end
+end
+
+local tick_err = false
+
+function tick()
+    client_fade_tick() -- COOP: maskfade1
+    pcall(function() coop_tvsync.tick() end) -- COOP: tvsync1
+    if not installed then
+        tries = tries + 1
+        if tries > 600 then -- about 10 s of frames: give up for this session (no furniture addon on this machine?)
+            installed = true
+            cl.disabled = true
+            return
+        end
+        local ok, err = pcall(function()
+            coop_net.register(TAG_STATE, client_on_state)
+            coop_net.register(TAG_SNAP, client_on_snap)
+            coop_net.register_client(TAG_SET, host_on_set)
+            coop_net.register_client(TAG_REQ, host_on_req)
+            coop_net.register_client(TAG_DOOR, host_on_door)
+            if alife() ~= nil then install_host() else install_client() end
+        end)
+        if ok then
+            installed = true
+            L("[coop-furnstate] ready (" .. (alife() ~= nil and "host" or "client") .. ")")
+        elseif tries == 1 then
+            L("[coop-furnstate] install error (will retry): " .. tostring(err))
+        end
+        return
+    end
+    if cl.disabled then return end
+    local ok, err = pcall(function()
+        if alife() ~= nil then host_tick() else client_tick() end
+    end)
+    if not ok and not tick_err then
+        tick_err = true
+        L("[coop-furnstate] tick error: " .. tostring(err))
+    end
+end

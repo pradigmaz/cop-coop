@@ -1,0 +1,171 @@
+-- COOP: generic host -> clients text channel (engine: level.coop_broadcast on the host, coop_net.on_message on every client).
+-- Message format: "<tag>|<payload>". Handlers are registered with register(tag, fn) when this script loads.
+local handlers = {}
+
+local function nlog(msg)
+    pcall(function()
+        local f = io.open(getFS():update_path("$logs$", "coop_lua.log"), "a")
+        if f then f:write(tostring(msg) .. "\n") f:close() end
+    end)
+end
+
+function register(tag, fn)
+    handlers[tag] = fn
+end
+
+-- called by the engine on every client when the host sends a message
+function on_message(msg)
+    local ok, err = pcall(function()
+        local tag, payload = string.match(msg, "^([^|]*)|?(.*)$")
+        local fn = handlers[tag]
+        if fn then fn(payload) end
+    end)
+    if not ok then nlog("[coop-net] handler error: " .. tostring(err)) end
+end
+
+-- client only: send a message to the host (arrives in on_client_message there)
+function send_host(tag, payload)
+    if level.coop_send_host then level.coop_send_host(tag .. "|" .. (payload or "")) end
+end
+
+local client_handlers = {}
+function register_client(tag, fn)
+    client_handlers[tag] = fn
+end
+
+-- called by the engine on the host when a client sends a message (actor_id = the client's player object id)
+function on_client_message(actor_id, msg)
+    local ok, err = pcall(function()
+        local tag, payload = string.match(msg, "^([^|]*)|?(.*)$")
+        local fn = client_handlers[tag]
+        if fn then fn(actor_id, payload) end
+    end)
+    if not ok then nlog("[coop-net] client handler error: " .. tostring(err)) end
+end
+
+-- host only: send a message to all clients
+function send(tag, payload)
+    if level.coop_broadcast then level.coop_broadcast(tag .. "|" .. (payload or "")) end
+end
+
+-- ---- stash map marks (clients): the host sends the full list of discovered stashes, we mirror it on our own map ----
+local STASH_TIER_MARKER = {
+    g = "pf_stash_green", c = "pf_stash_cyan", p = "pf_stash_purple", o = "pf_stash_orange", r = "pf_stash_red"
+}
+local STASH_SPOT_HINT = "pf_dynamic_stash_name"
+local stash_shown = {} -- box id -> marker type we set
+
+local function stash_remove(id, marker)
+    local n = 0
+    while n < 16 and level.map_has_object_spot(id, marker) ~= 0 do
+        level.map_remove_object_spot(id, marker)
+        n = n + 1
+    end
+end
+
+local function on_stash(payload)
+    if alife() ~= nil then return end -- the host has its own marks
+    local seen = {}
+    for id_s, t, eye in string.gmatch(payload, "(%d+),(%a),(%d);") do
+        local id = tonumber(id_s)
+        local base = STASH_TIER_MARKER[t]
+        if base then
+            local want = base .. (eye == "1" and "_eye" or "")
+            local other = base .. (eye == "1" and "" or "_eye")
+            seen[id] = want
+            if stash_shown[id] ~= want or level.map_has_object_spot(id, want) == 0 then
+                if level.map_has_object_spot(id, want) == 0 then
+                    level.map_add_object_spot_ser(id, want, STASH_SPOT_HINT)
+                end
+                stash_remove(id, other)
+                stash_shown[id] = want
+            end
+        end
+    end
+    for id, marker in pairs(stash_shown) do
+        if not seen[id] then
+            stash_remove(id, marker)
+            stash_shown[id] = nil
+        end
+    end
+end
+
+register("stash", on_stash)
+
+-- ---- stash boxes: what a client does with a box is replayed on the host (the stash manager lives there) ----
+register_client("boxtake", function(actor_id, payload)
+    local box_s, item_s = string.match(payload, "^(%d+),(%d+)$")
+    if not box_s then return end
+    local box = level.object_by_id(tonumber(box_s))
+    local item = level.object_by_id(tonumber(item_s))
+    if box and item then
+        -- COOP: stats2: the stash found by this client counts for this client (coop_stats compares the world counters before and after)
+        pcall(function() coop_stats.ctx_begin(actor_id) end)
+        local sok, serr = pcall(pf_dynamic_stashes.on_take_item_from_box, box, item)
+        pcall(function() coop_stats.ctx_end() end)
+        if not sok then error(serr, 0) end
+    end
+end)
+
+register_client("boxopen", function(actor_id, payload)
+    local box = level.object_by_id(tonumber(payload) or -1)
+    if box then
+        -- COOP: stats2: see boxtake
+        pcall(function() coop_stats.ctx_begin(actor_id) end)
+        local sok, serr = pcall(pf_dynamic_stashes.on_inventory_box_open, box)
+        pcall(function() coop_stats.ctx_end() end)
+        if not sok then error(serr, 0) end
+    end
+end)
+
+-- ---- personal orders (lz_orders): the board of a client comes from the host, "accept" runs on the host ----
+-- host -> clients: a snapshot of the board (two parts) and a text for one player; the player key is inside the payload, every client reads only its own
+register("ordsnapa", function(payload) lz_orders.coop_on_snapshot("a", payload) end)
+register("ordsnapb", function(payload) lz_orders.coop_on_snapshot("b", payload) end)
+register("ordmsg", function(payload) lz_orders.coop_on_message(payload) end)
+-- host -> clients: the native tasks of one player (the client makes them itself); the player key is inside the payload
+register("ordtasks", function(payload) lz_orders.coop_on_tasks(payload) end)
+-- client -> host: the orders tab was opened / a slot was taken (the host finds the player by the actor id)
+register_client("ordreq", function(actor_id, payload) lz_orders.coop_on_request(actor_id) end)
+register_client("ordacc", function(actor_id, payload) lz_orders.coop_on_accept(actor_id, payload) end)
+-- client -> host: the use key at a dropbox (payload = the object id of the box the client looks at); the host delivers the order of that player
+register_client("ordput", function(actor_id, payload) lz_orders.coop_on_deliver(actor_id, payload) end)
+-- ---- shared radio beacons (lz_nm_beacons): the list comes from the host; a client asks for the list and asks the host to rename or destroy a beacon ----
+register("bcnlist", function(payload) lz_nm_beacons.coop_on_list(payload) end)
+register("bcnmsg", function(payload) lz_nm_beacons.coop_on_message(payload) end)
+register_client("bcnreq", function(actor_id, payload) lz_nm_beacons.coop_on_list_request(actor_id) end)
+register_client("bcnren", function(actor_id, payload) lz_nm_beacons.coop_on_rename(actor_id, payload) end)
+register_client("bcndel", function(actor_id, payload) lz_nm_beacons.coop_on_destroy(actor_id, payload) end)
+-- shared radio beacons, step 2: a client places a beacon (the host creates it and asks the client for the name), a text for ONE player
+register("bcnname", function(payload) lz_nm_beacons.coop_on_name_request(payload) end)
+register("bcnto", function(payload) lz_nm_beacons.coop_on_message_to(payload) end)
+register_client("bcnput", function(actor_id, payload) lz_nm_beacons.coop_on_place(actor_id, payload) end)
+register_client("bcnok", function(actor_id, payload) lz_nm_beacons.coop_on_confirm(actor_id, payload) end)
+register_client("bcncancel", function(actor_id, payload) lz_nm_beacons.coop_on_cancel(actor_id, payload) end)
+-- shared radio beacons, step 3: the group journey (the host asks every player "can you go?", then sends the landings; every player moves itself)
+register("bcnmsgn", function(payload) lz_nm_beacons.coop_on_message_n(payload) end)
+register("bcntp", function(payload) lz_nm_beacons.coop_on_trip_prepare(payload) end)
+register("bcntg", function(payload) lz_nm_beacons.coop_on_trip_go(payload) end)
+register_client("bcntrip", function(actor_id, payload) lz_nm_beacons.coop_on_travel_request(actor_id, payload) end)
+register_client("bcnrdy", function(actor_id, payload) lz_nm_beacons.coop_on_trip_ready(actor_id, payload) end)
+-- shared radio beacons, step 3b: the host tells the clients how long the cooldown of the journey is
+register("bcncd", function(payload) lz_nm_beacons.coop_on_cooldown(payload) end)
+-- shared radio beacons, step 3c: a client tells the host the new condition of its equipment after a journey
+register_client("bcnwear", function(actor_id, payload) lz_nm_beacons.coop_on_wear(actor_id, payload) end)
+-- COOP: the journey window on every machine (step W1b): the host sends the route, the progress and the event, a client sends the choice of the starter of the journey
+register("bcnwo", function(payload) pf_travel.coop_on_window_open(payload) end)
+register("bcnwr", function(payload) pf_travel.coop_on_window_route(payload) end)
+register("bcnwp", function(payload) pf_travel.coop_on_window_progress(payload) end)
+register("bcnwe", function(payload) pf_travel.coop_on_window_event(payload) end)
+register("bcnwc", function(payload) pf_travel.coop_on_window_close(payload) end)
+register_client("bcnwa", function(actor_id, payload) pf_travel.coop_on_window_action(actor_id, payload) end)
+-- COOP: a journey by car driven by a CLIENT (edit 39 of the patcher): the host asks the machine of the driver to search the route (cagq), the driver answers (cagr) and sends the points (cagp)
+register("cagq", function(payload) pf_travel.coop_on_agent_request(payload) end)
+register_client("cagr", function(actor_id, payload) pf_travel.coop_on_agent_reply(actor_id, payload) end)
+register_client("cagp", function(actor_id, payload) pf_travel.coop_on_agent_points(actor_id, payload) end)
+
+-- ---- news tips (e.g. "stash discovered") shown on every client ----
+register("tip", function(payload)
+    if alife() ~= nil or not db.actor then return end
+    news_manager.send_tip(db.actor, payload, nil, "pf_stash", nil, nil)
+end)

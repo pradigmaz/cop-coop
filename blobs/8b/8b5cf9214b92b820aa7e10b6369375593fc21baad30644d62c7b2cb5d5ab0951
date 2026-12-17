@@ -1,0 +1,9 @@
+<w>
+    <!-- COOP: backgrounds of the coop window (made by coopui2_tex.py from the solo load window textures: a strip for the IP/nick fields and a taller bottom) -->
+    <file name="ui\ui_pf_coop_16">
+        <texture id="pf_coop_bg_16" x="0" y="0" width="1024" height="549"/>
+    </file>
+    <file name="ui\ui_pf_coop_4">
+        <texture id="pf_coop_bg_4" x="0" y="0" width="1024" height="732"/>
+    </file>
+</w>

@@ -1,0 +1,277 @@
+-- COOP: Save window of the coop HOST. Opened from the Esc menu button "btn_coop_save"
+-- (ui_main_menu.script: OnButton_coop_save_clicked -> Refresh -> ShowDialog). Version savebtn1.
+--   The look and the controls are those of the solo Save window of the addon zz_main (ui_save_dialog.script + ui_mm_save_dlg.xml):
+--   name field, list, Save / Delete / Cancel. The list shows the coop saves: savedgames\coop\*.scop (not the sub folders), the newest first.
+--   Save   = the console command "save <name>": on the host the engine writes the world and the players into savedgames\coop\<name>
+--            (CCC_ALifeSave -> coop_save_do), makes the picture of the slot and shows "game saved". The engine makes the slot name
+--            itself from the text; slot_name() below follows the same rules, so the window can ask before it overwrites a slot.
+--   Delete = the same files as the "Co-op" window of the main menu: <name>.scop, <name>.scop_data, <name>.dds, coop_<name>.dds.
+
+local COOP_DIR = "coop\\"
+local SAVE_EXT = ".scop"
+local NAME_MAX = 40 -- bytes, as in coop_save_do (alife_storage_manager.cpp)
+
+-- the name the engine makes of the typed text: latin letters in lower case, digits, '_' and '-'; a space becomes '_';
+-- other ASCII signs are dropped; a whole UTF-8 sequence (a Russian letter) stays; at most NAME_MAX bytes; no '_' at the end.
+-- "" = nothing usable (the engine would refuse such a name)
+local function slot_name(text)
+	local res = ""
+	local n = 0
+	local len = #text
+	local i = 1
+	while i <= len and n < NAME_MAX do
+		local c = string.byte(text, i)
+		if (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 95 or c == 45 then
+			res = res .. string.char(c)
+			n = n + 1
+		elseif c >= 65 and c <= 90 then
+			res = res .. string.char(c + 32)
+			n = n + 1
+		elseif c == 32 and n > 0 and string.sub(res, n, n) ~= "_" then
+			res = res .. "_"
+			n = n + 1
+		elseif c >= 0xC2 and c <= 0xF4 then
+			local l = 2
+			if c >= 0xF0 then
+				l = 4
+			elseif c >= 0xE0 then
+				l = 3
+			end
+			local good = (n + l <= NAME_MAX) and (i + l - 1 <= len)
+			local k = 1
+			while good and k < l do
+				local b = string.byte(text, i + k)
+				if b == nil or b < 0x80 or b > 0xBF then
+					good = false
+				end
+				k = k + 1
+			end
+			if good then
+				res = res .. string.sub(text, i, i + l - 1)
+				n = n + l
+				i = i + l - 1
+			end
+		end
+		i = i + 1
+	end
+	while n > 0 and string.sub(res, n, n) == "_" do
+		res = string.sub(res, 1, n - 1)
+		n = n - 1
+	end
+	return res
+end
+
+-- like the solo list: the names are shown in capitals (display only, the real name stays in item.file_name)
+local function show_name(name)
+	if ui_load_dialog and ui_load_dialog.pf_fa_upper then
+		local ok, up = pcall(ui_load_dialog.pf_fa_upper, name)
+		if ok and up then return up end
+	end
+	return string.upper(name)
+end
+
+class "coop_slot_item" (CUIListBoxItem)
+
+function coop_slot_item:__init(height) super(height)
+	self.file_name = ""
+	self:SetTextColor(GetARGB(255, 214, 210, 199))
+	self.fn = self:GetTextItem()
+	self.fn:SetFont(GetFontLetterica18Russian())
+	self.fn:SetTextColor(GetARGB(255, 214, 210, 199))
+	self.fn:SetEllipsis(true)
+end
+
+class "coop_save_dialog" (CUIScriptWnd)
+
+function coop_save_dialog:__init() super()
+	self.mbox_mode = 0
+	self.new_save = ""
+	self:InitControls()
+	self:InitCallBacks()
+end
+
+function coop_save_dialog:__finalize()
+end
+
+function coop_save_dialog:InitControls()
+	self:SetWndRect(Frect():set(0,0,1024,768))
+
+	local xml = CScriptXmlInit()
+	xml:ParseFile("ui_mm_save_dlg.xml")
+
+	local ctrl
+
+	xml:InitWindow("background", 0, self)
+
+	-- sizes of the parts of a list item (as in the solo Save window)
+	ctrl = CUIWindow()
+	xml:InitWindow("file_item:main", 0, ctrl)
+	self.file_item_main_sz = vector2():set(ctrl:GetWidth(), ctrl:GetHeight())
+	xml:InitWindow("file_item:fn", 0, ctrl)
+	self.file_item_fn_sz = vector2():set(ctrl:GetWidth(), ctrl:GetHeight())
+	xml:InitWindow("file_item:fd", 0, ctrl)
+	self.file_item_fd_sz = vector2():set(ctrl:GetWidth(), ctrl:GetHeight())
+
+	self.form = xml:InitStatic("form", self)
+	xml:InitTextWnd("form:caption", self.form)
+
+	self.editbox = xml:InitEditBox("form:edit", self.form)
+	self:Register(self.editbox, "edit_filename")
+
+	xml:InitFrame("form:list_frame", self.form)
+	self.list_box = xml:InitListBox("form:list", self.form)
+	self.list_box:ShowSelectedItem(true)
+	self:Register(self.list_box, "list_window")
+
+	ctrl = xml:Init3tButton("form:btn_save", self.form)
+	self:Register(ctrl, "button_ok")
+
+	ctrl = xml:Init3tButton("form:btn_delete", self.form)
+	self:Register(ctrl, "button_del")
+
+	ctrl = xml:Init3tButton("form:btn_cancel", self.form)
+	self:Register(ctrl, "button_cancel")
+
+	self.message_box = CUIMessageBoxEx()
+	self:Register(self.message_box, "message_box")
+end
+
+function coop_save_dialog:InitCallBacks()
+	self:AddCallback("button_ok",     ui_events.BUTTON_CLICKED,          self.OnButton_ok_clicked,     self)
+	self:AddCallback("button_cancel", ui_events.BUTTON_CLICKED,          self.OnButton_cancel_clicked, self)
+	self:AddCallback("button_del",    ui_events.BUTTON_CLICKED,          self.OnButton_del_clicked,    self)
+	self:AddCallback("message_box",   ui_events.MESSAGE_BOX_YES_CLICKED, self.OnMsgYes,                self)
+	self:AddCallback("list_window",   ui_events.LIST_ITEM_CLICKED,       self.OnListItemClicked,       self)
+end
+
+function coop_save_dialog:AddItemToList(file_name, date_time)
+	local itm = coop_slot_item(self.file_item_main_sz.y)
+	itm:SetWndSize(self.file_item_main_sz)
+	itm.file_name = file_name
+	itm.fn:SetWndPos(vector2():set(12, 4))
+	itm.fn:SetWndSize(self.file_item_fn_sz)
+	itm.fn:SetText(show_name(file_name))
+	itm.fage = itm:AddTextField(date_time, self.file_item_fd_sz.x)
+	itm.fage:SetFont(GetFontLetterica16Russian())
+	itm.fage:SetTextColor(GetARGB(255, 177, 166, 143))
+	itm.fage:SetWndPos(vector2():set(self.file_item_fn_sz.x + 4, 7))
+	self.list_box:AddExistingItem(itm)
+end
+
+-- the coop saves: savedgames\coop\*.scop, the newest first. The sub folders (coop\_old_tests ...) are skipped.
+function coop_save_dialog:FillList()
+	self.list_box:RemoveAll()
+	local flist = getFS():file_list_open_ex("$game_saves$", FS.FS_ListFiles, COOP_DIR .. "*" .. SAVE_EXT)
+	local cnt = flist:Size()
+	flist:Sort(FS.FS_sort_by_modif_down)
+	for i = 0, cnt - 1 do
+		local file = flist:GetAt(i)
+		local full = file:NameFull()
+		local rest = string.sub(full, #COOP_DIR + 1)
+		if string.sub(full, 1, #COOP_DIR) == COOP_DIR and not string.find(rest, "\\", 1, true) then
+			local name = string.sub(rest, 1, #rest - #SAVE_EXT)
+			self:AddItemToList(name, file:ModifDigitOnly())
+		end
+	end
+end
+
+function coop_save_dialog:Refresh()
+	self.mbox_mode = 0
+	self.new_save = ""
+	self.editbox:SetText("")
+	self:FillList()
+end
+
+function coop_save_dialog:OnListItemClicked()
+	if self.list_box:GetSize() == 0 then return end
+	local item = self.list_box:GetSelectedItem()
+	if item == nil then return end
+	self.editbox:SetText(item.file_name)
+end
+
+function coop_save_dialog:CloseToMenu()
+	self.owner:ShowDialog(true)
+	self:HideDialog()
+	self.owner:Show(true)
+end
+
+-- the engine does the work: the host's "save <name>" writes savedgames\coop\<name> (see the header)
+function coop_save_dialog:DoSave(name)
+	get_console():execute("save " .. name)
+	self:CloseToMenu()
+end
+
+function coop_save_dialog:OnButton_ok_clicked()
+	local name = slot_name(self.editbox:GetText())
+	if name == "" then
+		self.mbox_mode = 0
+		self.message_box:InitMessageBox("message_box_empty_file_name")
+		self.message_box:ShowDialog(true)
+		return
+	end
+	self.new_save = name
+	if getFS():exist("$game_saves$", COOP_DIR .. name .. SAVE_EXT) ~= nil then
+		self.mbox_mode = 1
+		self.message_box:InitMessageBox("message_box_file_already_exist")
+		self.message_box:ShowDialog(true)
+		return
+	end
+	self:DoSave(name)
+end
+
+function coop_save_dialog:OnButton_del_clicked()
+	if self.list_box:GetSize() == 0 then return end
+	local item = self.list_box:GetSelectedItem()
+	if item == nil then return end
+	self.mbox_mode = 2
+	self.message_box:InitMessageBox("message_box_delete_file_name")
+	self.message_box:ShowDialog(true)
+end
+
+function coop_save_dialog:DeleteSelected()
+	if self.list_box:GetSize() == 0 then return end
+	local item = self.list_box:GetSelectedItem()
+	if item == nil then return end
+	local name = item.file_name
+	local f = getFS()
+	for _, ext in ipairs({ SAVE_EXT, SAVE_EXT .. "_data", ".dds" }) do
+		local rel = COOP_DIR .. name .. ext
+		if f:exist("$game_saves$", rel) then
+			f:file_delete("$game_saves$", rel)
+		end
+	end
+	local pic = "coop_" .. name .. ".dds" -- the picture of the save
+	if f:exist("$game_saves$", pic) then
+		f:file_delete("$game_saves$", pic)
+	end
+	self.editbox:SetText("")
+	self:FillList()
+end
+
+function coop_save_dialog:OnMsgYes()
+	local mode = self.mbox_mode
+	self.mbox_mode = 0
+	if mode == 1 then
+		self:DoSave(self.new_save)
+	elseif mode == 2 then
+		self:DeleteSelected()
+	end
+end
+
+function coop_save_dialog:OnButton_cancel_clicked()
+	self:CloseToMenu()
+end
+
+function coop_save_dialog:OnKeyboard(dik, keyboard_action)  --virtual function
+	CUIScriptWnd.OnKeyboard(self, dik, keyboard_action)
+	local bind = dik_to_bind(dik)
+	if bind == key_bindings.kQUIT then
+		self:OnButton_cancel_clicked()
+	else
+		DIK_RETURN = 40 -- IX-Ray: Fixed DIK_RETURN
+		if dik == DIK_RETURN and keyboard_action == ui_events.WINDOW_KEY_PRESSED then
+			self:OnButton_ok_clicked()
+		end
+	end
+	return true
+end

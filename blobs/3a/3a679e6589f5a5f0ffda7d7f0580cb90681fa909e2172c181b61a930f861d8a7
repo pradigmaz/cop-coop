@@ -1,0 +1,244 @@
+-- COOP: the tab "Cooperative" of the options window (main menu). Settings of the co-op mod that every player sets for himself.
+-- Nothing of Cord's is edited: the options window class is wrapped the same way the add-ons "watch" and "winter" do it (own tab button under the last tab, own page,
+-- own handling of the buttons "Accept", "Cancel", "Default" while this tab is open).
+-- Settings (console variables of xrGame.dll, saved in user.ltx by cfg_save):
+--   coop_nametags   on/off   nicks above the heads of the other players (default on)
+--   furnghost       on/off   ghost of the furniture another player is placing (default on); NOT a console variable: a line of userdata\coop_settings.txt
+--                            (coop_settings.script), so it needs no rebuild of xrGame.dll (furnghost3)
+--   coop_car_fov    on/off   the field of view is locked at 60 degrees in any vehicle (default on); console variable of xrGame.dll (seats6)
+--   autosave_min    0..30    (votel1) autosave of the HOST in minutes, 0 = off (default 10); a line of userdata\coop_numbers.txt (coop_settings.script), read by coop_saves.script
+--   coop_rec_period 10..90   (votel1) seconds between the rounds of snapshots of the player records on the HOST (default 30); console variable of xrGame.dll
+-- The script is loaded LAST of the add-on scripts (configs\mod_script_zz_coop_options.ltx), so the tabs of the add-ons are in their places already.
+-- votel1: the page is a scroll view now (five rows do not fit the window); the two sliders are made inside pcall: if a slider cannot be made, the other rows still work.
+local installed = false
+local tab_id = "coop"
+local cmd_nametags = "coop_nametags"
+local key_furnghost = "furnghost" -- COOP: furnghost3
+local cmd_carfov = "coop_car_fov" -- COOP: seats6
+local key_autosave = "autosave_min" -- COOP: votel1
+local cmd_recperiod = "coop_rec_period" -- COOP: votel1
+local AUTOSAVE_DEFAULT, AUTOSAVE_MAX = 10, 30
+local RECPERIOD_DEFAULT, RECPERIOD_MIN, RECPERIOD_MAX = 30, 10, 90
+
+local function clamp(v, lo, hi)
+	v = tonumber(v) or lo
+	if v < lo then v = lo end
+	if v > hi then v = hi end
+	return math.floor(v)
+end
+
+local function page_log(s)
+	pcall(function()
+		local f = io.open(getFS():update_path("$logs$", "coop_lua.log"), "a")
+		if f then f:write("[coop-options] " .. tostring(s) .. "\n") f:close() end
+	end)
+end
+
+local function nametags_on()
+	return get_console():get_bool(cmd_nametags) == true
+end
+
+-- COOP: furnghost3: the saved value of the second tick box (default on; if the settings script cannot be read: on)
+local function furnghost_on()
+	local ok, on = pcall(function() return coop_settings.read_bool(key_furnghost, true) end)
+	if not ok then return true end
+	return on == true
+end
+
+-- COOP: seats6: the third tick box (console variable of the engine, default on)
+local function carfov_on()
+	return get_console():get_bool(cmd_carfov) == true
+end
+
+-- COOP: votel1: the saved autosave period, minutes (default 10)
+local function autosave_value()
+	local ok, v = pcall(function() return coop_settings.read_int(key_autosave, AUTOSAVE_DEFAULT) end)
+	if not ok then return AUTOSAVE_DEFAULT end
+	return clamp(v, 0, AUTOSAVE_MAX)
+end
+
+-- COOP: votel1: the period of the snapshots, seconds (console variable; 0 = off there, the slider shows its lowest value)
+local function recperiod_value()
+	local ok, v = pcall(function() return get_console():get_integer(cmd_recperiod) end)
+	if not ok or not v then return RECPERIOD_DEFAULT end
+	return clamp(v, RECPERIOD_MIN, RECPERIOD_MAX)
+end
+
+class "coop_page" (CUIWindow)
+function coop_page:__init(xml) super()
+	self:SetAutoDelete(true)
+	-- COOP: votel1: the rows are windows of a scroll view, the same way as the pages of Cord's options window (opt_gameplay)
+	self.scroll_v = xml:InitScrollView("scroll_v", self)
+	local scroll = self.scroll_v
+	local function add_row(row)
+		scroll:AddWindow(row, true)
+		row:SetAutoDelete(false)
+	end
+	local row = xml:InitStatic("row_text", nil)
+	xml:InitStatic("nametags:label", row)
+	self.nametags = xml:InitCheck("nametags:check", row)
+	xml:InitStatic("hint", row)
+	add_row(row)
+	row = xml:InitStatic("row_text", nil)
+	xml:InitStatic("furnghost:label", row) -- COOP: furnghost3
+	self.furnghost = xml:InitCheck("furnghost:check", row)
+	xml:InitStatic("hint_furnghost", row)
+	add_row(row)
+	row = xml:InitStatic("row_text", nil)
+	xml:InitStatic("carfov:label", row) -- COOP: seats6
+	self.carfov = xml:InitCheck("carfov:check", row)
+	xml:InitStatic("hint_carfov", row)
+	add_row(row)
+	-- COOP: votel1: the two sliders
+	local ok, err = pcall(function()
+		local r = xml:InitStatic("row_slider", nil)
+		xml:InitStatic("autosave:label", r)
+		local tb = xml:InitTrackBar("autosave:track", r)
+		tb:SetOptIBounds(0, AUTOSAVE_MAX)
+		xml:InitStatic("hint_autosave", r)
+		self.autosave = tb
+		add_row(r)
+		r = xml:InitStatic("row_slider", nil)
+		xml:InitStatic("recperiod:label", r)
+		tb = xml:InitTrackBar("recperiod:track", r)
+		tb:SetOptIBounds(RECPERIOD_MIN, RECPERIOD_MAX)
+		xml:InitStatic("hint_recperiod", r)
+		self.recperiod = tb
+		add_row(r)
+	end)
+	if not ok then
+		self.autosave = nil
+		self.recperiod = nil
+		page_log("the sliders could not be made: " .. tostring(err))
+	end
+end
+function coop_page:__finalize() end
+function coop_page:SetValues(on_nametags, on_furnghost, on_carfov, autosave_min, rec_period)
+	self.nametags:SetCheck(on_nametags == true)
+	self.furnghost:SetCheck(on_furnghost ~= false) -- COOP: furnghost3 (default on)
+	self.carfov:SetCheck(on_carfov ~= false) -- COOP: seats6 (default on)
+	if self.autosave then self.autosave:SetIValue(clamp(autosave_min, 0, AUTOSAVE_MAX)) end -- COOP: votel1
+	if self.recperiod then self.recperiod:SetIValue(clamp(rec_period, RECPERIOD_MIN, RECPERIOD_MAX)) end -- COOP: votel1
+end
+function coop_page:GetNametags()
+	return self.nametags:GetCheck() == true
+end
+function coop_page:GetFurnGhost()
+	return self.furnghost:GetCheck() == true
+end
+function coop_page:GetCarFov() -- COOP: seats6
+	return self.carfov:GetCheck() == true
+end
+function coop_page:HasSliders() -- COOP: votel1
+	return self.autosave ~= nil and self.recperiod ~= nil
+end
+function coop_page:GetAutosave() -- COOP: votel1
+	return clamp(self.autosave:GetIValue(), 0, AUTOSAVE_MAX)
+end
+function coop_page:GetRecPeriod() -- COOP: votel1
+	return clamp(self.recperiod:GetIValue(), RECPERIOD_MIN, RECPERIOD_MAX)
+end
+
+local function close_dialog(self)
+	self.owner:ShowDialog(true)
+	self:HideDialog()
+	self.owner:Show(true)
+end
+
+-- The place of the new tab button: under the lowest tab button that is there (own tabs of the add-ons included).
+local function next_tab_position(self)
+	local base = self.tab:GetWndPos()
+	local y = base.y + self.tab:GetTabsCount() * 42
+	local extra = { self.st_watch_tab, self.winter_tab }
+	for i = 1, 2 do
+		local t = extra[i]
+		if t then
+			local p = t:GetWndPos()
+			if p.y + 42 > y then y = p.y + 42 end
+		end
+	end
+	return vector2():set(base.x, y)
+end
+
+local function set_all_values(self) -- COOP: votel1 (one place for the five values)
+	self.dlg_coop:SetValues(nametags_on(), furnghost_on(), carfov_on(), autosave_value(), recperiod_value())
+end
+
+function install()
+	if installed then return end
+	local options = ui_mm_opt_main.options_dialog
+
+	local init = options.InitControls
+	function options:InitControls(...)
+		init(self, ...)
+		local xml = CScriptXmlInit()
+		xml:ParseFile("coop_options.xml")
+		self.dlg_coop = coop_page(xml)
+		self.dialog:AttachChild(self.dlg_coop)
+		self.dlg_coop:SetWndPos(self.dlg_gameplay:GetWndPos())
+		self.dlg_coop:SetWndSize(vector2():set(self.dlg_gameplay:GetWidth(), self.dlg_gameplay:GetHeight()))
+		self.dlg_coop:Show(false)
+		self.coop_tab = xml:InitTab("coop_tab", self.dialog)
+		self.coop_tab:SetWndPos(next_tab_position(self))
+		self:Register(self.coop_tab, "coop_tab")
+		self:AddCallback("coop_tab", ui_events.TAB_CHANGED, function()
+			if self.coop_tab:GetActiveId() == tab_id then self.tab:SetActiveTab(tab_id) end
+		end, self)
+		set_all_values(self)
+	end
+
+	local changed = options.OnTabChange
+	function options:OnTabChange(...)
+		changed(self, ...)
+		if not self.dlg_coop then return end
+		local selected = self.tab:GetActiveId() == tab_id
+		self.dlg_coop:Show(selected)
+		if selected then
+			self.btn_default_footer:Show(true)
+		else
+			self.coop_tab:SetActiveTab("")
+		end
+	end
+
+	local values = options.SetCurrentValues
+	function options:SetCurrentValues(...)
+		values(self, ...)
+		if self.dlg_coop then set_all_values(self) end
+	end
+
+	local reset = options.OnBtnKeybDefault
+	function options:OnBtnKeybDefault(...)
+		if self.tab:GetActiveId() ~= tab_id then return reset(self, ...) end
+		self.dlg_coop:SetValues(true, true, true, AUTOSAVE_DEFAULT, RECPERIOD_DEFAULT)
+	end
+
+	local accept = options.OnBtnAccept
+	function options:OnBtnAccept(...)
+		if self.tab:GetActiveId() ~= tab_id then return accept(self, ...) end
+		local console = get_console()
+		console:execute(cmd_nametags .. (self.dlg_coop:GetNametags() and " 1" or " 0"))
+		console:execute(cmd_carfov .. (self.dlg_coop:GetCarFov() and " 1" or " 0")) -- COOP: seats6
+		if self.dlg_coop:HasSliders() then -- COOP: votel1
+			console:execute(cmd_recperiod .. " " .. tostring(self.dlg_coop:GetRecPeriod()))
+			pcall(function() coop_settings.set_int(key_autosave, self.dlg_coop:GetAutosave()) end)
+		end
+		console:execute("cfg_save")
+		pcall(function() coop_settings.set_bool(key_furnghost, self.dlg_coop:GetFurnGhost()) end) -- COOP: furnghost3: one error must not keep the window open
+		close_dialog(self)
+	end
+
+	local cancel = options.OnBtnCancel
+	function options:OnBtnCancel(...)
+		if self.tab:GetActiveId() ~= tab_id then return cancel(self, ...) end
+		set_all_values(self)
+		close_dialog(self)
+	end
+
+	installed = true
+end
+
+function on_game_start()
+	install()
+end
+
+on_game_start()

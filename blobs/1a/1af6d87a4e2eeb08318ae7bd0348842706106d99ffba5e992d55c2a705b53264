@@ -1,0 +1,113 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<string_table>
+  <!-- COOP: texts of the group journey (edit 42 of apply_coop_patch.ps1). %s = a name or a number, see impl.coop_text -->
+  <string id="coop_pf_client_no_beacon">
+    <text>Кооператив: клиент пока не может поставить радиомаяк.</text>
+  </string>
+  <string id="coop_pf_not_ready">
+    <text>Кооператив: путешествие по маячку пока не готово.</text>
+  </string>
+  <string id="coop_pf_cannot_travel">
+    <text>Кооператив: сейчас вы не можете отправиться в путь.</text>
+  </string>
+  <string id="coop_pf_leave_vehicle">
+    <text>Кооператив: сначала выйдите из машины (путешествие на транспорте пока не готово).</text>
+  </string>
+  <string id="coop_pf_busy_prepare">
+    <text>Кооператив: путешествие уже готовится.</text>
+  </string>
+  <string id="coop_pf_group_far">
+    <text>Кооператив: вся группа должна быть не дальше %s м от игрока, который начинает путешествие (слишком далеко: %s).</text>
+  </string>
+  <string id="coop_pf_cancel_cannot">
+    <text>Кооператив: путешествие отменено: один из игроков сейчас не может отправиться.</text>
+  </string>
+  <string id="coop_pf_cancel_noanswer">
+    <text>Кооператив: путешествие отменено: нет ответа от игрока %s.</text>
+  </string>
+  <string id="coop_pf_busy_underway">
+    <text>Кооператив: путешествие уже идёт.</text>
+  </string>
+  <string id="coop_pf_starter_chooses">
+    <text>Кооператив: выбирает тот, кто начал путешествие.</text>
+  </string>
+  <string id="coop_pf_only_starter_chooses">
+    <text>Кооператив: выбирать может только тот, кто начал путешествие.</text>
+  </string>
+  <string id="coop_pf_only_driver">
+    <text>Кооператив: путешествие на машине может начать только водитель.</text>
+  </string>
+  <string id="coop_pf_only_host_driver">
+    <text>Кооператив: пока путешествие на машине может начать только хост, сидя за рулём.</text>
+  </string>
+  <string id="coop_pf_same_car">
+    <text>Кооператив: для путешествия на машине все должны сидеть в одной машине (%s не в ней).</text>
+  </string>
+  <string id="coop_pf_foot_leave_car">
+    <text>Кооператив: путешествие пешком: сначала все должны выйти из машины (или все садятся в одну машину, и путешествие начинает водитель).</text>
+  </string>
+  <string id="coop_pf_car_failed">
+    <text>Кооператив: путешествие на машине не началось.</text>
+  </string>
+  <!-- COOP: the tab "Cooperative" of the options window and the nicks of the players (patch_nametags1.ps1) -->
+  <string id="coop_opt_tab">
+    <text>КООПЕРАТИВ</text>
+  </string>
+  <string id="coop_opt_nametags">
+    <text>Показывать ники игроков</text>
+  </string>
+  <string id="coop_opt_nametags_hint">
+    <text>Ник над головой других игроков: в прямой видимости чёткий, за стеной или рельефом бледнее, с расстоянием становится меньше, дальше 50 м не показывается. Настройка действует только у вас.</text>
+  </string>
+  <!-- COOP: furnghost3 - the second tick box of the tab "Cooperative" (patch_furnghost3.ps1) -->
+  <string id="coop_opt_furnghost">
+    <text>Показывать призраки мебели игроков</text>
+  </string>
+  <string id="coop_opt_furnghost_hint">
+    <text>Полупрозрачная модель мебели, которую другой игрок сейчас ставит или двигает: видна, пока он выбирает место, дальше 80 м не показывается. Свой предпросмотр настройка не трогает. Действует только у вас.</text>
+  </string>
+  <!-- COOP: seats6 - the third tick box of the tab "Cooperative" (patch_seats6_ui.ps1) -->
+  <string id="coop_opt_carfov">
+    <text>Фиксировать угол обзора в транспорте</text>
+  </string>
+  <string id="coop_opt_carfov_hint">
+    <text>В любом транспорте (водитель, пассажир, стрелок) угол обзора фиксируется на 60, чтобы камера не проходила сквозь кузов. При выходе возвращается ваше значение. Настройка действует только у вас.</text>
+  </string>
+  <!-- COOP: votel1 - the autosave and the vote for loading a save (F9), sliders of the tab "Cooperative" -->
+  <string id="coop_opt_autosave">
+    <text>Автосохранение, минут</text>
+  </string>
+  <string id="coop_opt_autosave_hint">
+    <text>Только у хоста. Раз в указанное число минут мир и игроки сохраняются в слоты autosave_1, autosave_2, autosave_3 по кругу: заменяется самый старый, ваши сохранения не трогаются. Пока клиент подключается, автосохранение ждёт. 0 выключает.</text>
+  </string>
+  <string id="coop_opt_recperiod">
+    <text>Снимок записи игрока, секунд</text>
+  </string>
+  <string id="coop_opt_recperiod_hint">
+    <text>Только у хоста. Как часто хост обновляет запись каждого игрока (вещи, позиция, параметры): по ней игрок возвращается в мир после выхода или сбоя. Чем меньше число, тем свежее запись, но тем чаще небольшая нагрузка.</text>
+  </string>
+  <string id="coop_vote_ask">
+    <text>Хост предлагает загрузить сохранение: %s\nЕсли большинство согласится, мир перезапустится у всех, несохранённый прогресс будет потерян. Нет ответа - считается как "против". Решить нужно за 60 секунд.</text>
+  </string>
+  <string id="coop_vote_started_host">
+    <text>Голосование за загрузку сохранения %s началось: ждём ответов игроков (до 60 секунд).</text>
+  </string>
+  <string id="coop_vote_countdown">
+    <text>Загрузка сохранения %s через 5 секунд. Вы вернётесь к хосту автоматически; если не получится, подключитесь вручную.</text>
+  </string>
+  <string id="coop_vote_countdown_host">
+    <text>Голосование прошло. Загрузка сохранения %s через 5 секунд. Ещё раз F9 - отмена.</text>
+  </string>
+  <string id="coop_load_countdown_host">
+    <text>Загрузка сохранения %s через 5 секунд. Ещё раз F9 - отмена.</text>
+  </string>
+  <string id="coop_vote_cancelled">
+    <text>Загрузка сохранения отменена.</text>
+  </string>
+  <string id="coop_vote_busy">
+    <text>Голосование уже идёт.</text>
+  </string>
+  <string id="coop_vote_no_saves">
+    <text>Нет сохранений для загрузки.</text>
+  </string>
+</string_table>

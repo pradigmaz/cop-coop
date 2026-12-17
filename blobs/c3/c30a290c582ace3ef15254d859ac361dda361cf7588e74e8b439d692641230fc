@@ -1,0 +1,17 @@
+; coop_irc.ltx -- COOP: irc1 (K0). The IRC channel of the co-op mode. Read by coop_irc.script.
+; In a coop game the IRC chat profile "profile" is switched on (it is created or updated from here), in solo the player's own profile stays.
+; The key of the channel is not a secret (the same as the key of the channel of Cord, which is public in the PDA settings).
+; Rollback: enabled = false.
+[coop_irc]
+enabled = true
+profile = coop
+address = nexus.hybridirc.com
+port = 6697
+tls = true
+encoding = utf-8
+transport = tcp
+channel = #chronicles_of_pripyat_co-op
+key = STARTPRIPYATTOGETHER
+required_modes = knst
+require_registered_channel = true
+history_namespace = coop

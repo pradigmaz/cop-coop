@@ -1,0 +1,322 @@
+-- COOP: tasks1 -- the tasks are COMMON for all players (M81): the host holds the progress, the clients mirror it. ASCII only.
+-- WHAT IT DOES
+--  * HOST: reads its own tasks with level.coop_tasks_dump() (engine, talk2) and sends every task to the clients (coop_net tag "tsk", one task per message):
+--      at once when a task changes (the task callback marks the list dirty), a check of the whole list every second (safety net), on a request of a client
+--      (tag "tskreq": a new player, a respawned body), and in full every FULL_RESEND_MS (safety net for lost messages).
+--    The personal orders (lz_orders: ids with "lz_order") are NOT shared. The coordinate (GPS) tasks of a player are skipped by the engine.
+--  * CLIENT: makes the tasks of the host (CGameTask + give_task, the way lz_orders makes the personal orders), applies the state (completed / failed) and the changed
+--    texts, and puts the map mark of a task with a map target by COORDINATES (the target object is usually offline on a client):
+--    level.map_add_user_spot + CGameTask:change_map_location (the engine binds the task to the user mark). While the target object is online on the client (a story NPC near
+--    the player) the mark is the normal one bound to the OBJECT (change_map_location(type, object id)), it follows the NPC as on the host. The host sends the new coordinates of a
+--    moving target every 2-3 s (a record again when it moved 5 m). The "new / completed" news come from the normal task callback
+--    (coop_actor.script); a task that is already finished or was made before is created quietly.
+-- NET: host -> clients "tsk|<id>\1<state>\1<type>\1<prio>\1<icon>\1<title>\1<descr>\1<map type>\1<map obj>\1<x>\1<y>\1<z>\1<level>", client -> host "tskreq|1".
+-- Rollback: no coop_task.script = no task mirror (the host keeps its tasks, the clients only their personal orders).
+
+local SEP = "\1"
+local FULL_RESEND_MS = 300000 -- 5 minutes
+local CHECK_MS = 1000
+local MARK_MOVE_M = 10.0      -- the mark of a moving target is made again after it moved this far
+local NO_OBJECT = 65535
+
+local function clog(msg)
+    pcall(function()
+        local f = io.open(getFS():update_path("$logs$", "coop_lua.log"), "a")
+        if f then f:write(tostring(msg) .. "\n") f:close() end
+    end)
+end
+
+local function split(s, sep)
+    local out, i = {}, 1
+    while true do
+        local j = string.find(s, sep, i, true)
+        if not j then
+            out[#out + 1] = string.sub(s, i)
+            break
+        end
+        out[#out + 1] = string.sub(s, i, j - 1)
+        i = j + 1
+    end
+    return out
+end
+
+-- ================================================================ HOST
+local MOVE_RESEND_M = 5.0   -- the host sends a record again when the target of a task moved this far
+local POS_CHECK_MS = 2500
+local host = { last_dump = nil, dirty = false, last_check = -100000, last_full = -100000, want_full = false, err_logged = false, fields = {}, pos = {}, last_pos_check = -100000 }
+
+local function skip_id(id)
+    return string.find(id, "lz_order", 1, true) ~= nil
+end
+
+-- the record for the clients: the fields of the engine dump + the coordinates of the map target
+local function record_of(f)
+    local ml = f[8] or ""
+    local obj = tonumber(f[9]) or NO_OBJECT
+    local x, y, z, lvl = "", "", "", ""
+    if ml ~= "" and obj ~= NO_OBJECT then
+        pcall(function()
+            local so = alife():object(obj)
+            if so ~= nil and so.position ~= nil then
+                x = string.format("%.2f", so.position.x)
+                y = string.format("%.2f", so.position.y)
+                z = string.format("%.2f", so.position.z)
+                lvl = level.name()
+            end
+        end)
+    end
+    return table.concat({ f[1], f[2] or "1", f[3] or "1", f[4] or "1", f[5] or "", f[6] or "", f[7] or "", ml, tostring(obj), x, y, z, lvl }, SEP)
+end
+
+local function send_all(raw)
+    local n = 0
+    host.fields = {}
+    host.pos = {}
+    local i = 1
+    while i <= #raw do
+        local j = string.find(raw, "\2", i, true)
+        local rec = string.sub(raw, i, (j or (#raw + 1)) - 1)
+        i = (j or #raw) + 1
+        local f = split(rec, SEP)
+        if f[1] and f[1] ~= "" and not skip_id(f[1]) then
+            local msg = record_of(f)
+            if #msg <= 6500 then
+                coop_net.send("tsk", msg)
+                n = n + 1
+                local ml, obj = f[8] or "", tonumber(f[9]) or NO_OBJECT
+                if f[2] == "1" and ml ~= "" and obj ~= NO_OBJECT then
+                    host.fields[f[1]] = f
+                    local g = split(msg, SEP)
+                    host.pos[f[1]] = { x = tonumber(g[10]), z = tonumber(g[12]) }
+                end
+            else
+                clog("[coop-task] task " .. tostring(f[1]) .. " is too long to send (" .. tostring(#msg) .. ")")
+            end
+        end
+    end
+    return n
+end
+
+-- the target of a task moves (a story NPC walks with the group): its new coordinates go to the clients, the client puts the mark there while it has no such object online
+local function check_moved()
+    for id, f in pairs(host.fields) do
+        local obj = tonumber(f[9]) or NO_OBJECT
+        local p = host.pos[id]
+        local ok, x, z = pcall(function()
+            local so = alife():object(obj)
+            if so ~= nil and so.position ~= nil then return so.position.x, so.position.z end
+        end)
+        if ok and x ~= nil and z ~= nil then
+            local moved = 1000000
+            if p and p.x ~= nil and p.z ~= nil then
+                local dx, dz = x - p.x, z - p.z
+                moved = math.sqrt(dx * dx + dz * dz)
+            end
+            if moved >= MOVE_RESEND_M then
+                local msg = record_of(f)
+                if #msg <= 6500 then
+                    coop_net.send("tsk", msg)
+                    host.pos[id] = { x = x, z = z }
+                end
+            end
+        end
+    end
+end
+
+-- the task callback of the host (coop_actor.script): a task was given / completed / failed
+function host_changed()
+    if alife() == nil then return end
+    host.dirty = true
+end
+
+-- every 0.1 s (coop_actor.coop_host_tick); the work is throttled here
+function host_tick()
+    if alife() == nil or not db.actor or not level.coop_tasks_dump then return end
+    local now = time_global()
+    if now - host.last_pos_check >= POS_CHECK_MS then
+        host.last_pos_check = now
+        pcall(check_moved)
+    end
+    if now - host.last_check < CHECK_MS and not host.dirty and not host.want_full then return end
+    host.last_check = now
+    local ok, err = pcall(function()
+        local raw = level.coop_tasks_dump()
+        local full = host.want_full or (now - host.last_full >= FULL_RESEND_MS)
+        if full or host.dirty or raw ~= host.last_dump then
+            host.dirty = false
+            host.want_full = false
+            host.last_dump = raw
+            if full then host.last_full = now end
+            local n = send_all(raw)
+            clog("[coop-task] host sent " .. tostring(n) .. " task(s)" .. (full and " (full)" or ""))
+        end
+    end)
+    if not ok and not host.err_logged then
+        host.err_logged = true
+        clog("[coop-task] host tick error: " .. tostring(err))
+    end
+end
+
+-- a client asks for the tasks (a new player, a respawned body)
+coop_net.register_client("tskreq", function(actor_id, payload)
+    host.want_full = true
+end)
+
+-- ================================================================ CLIENT
+local cli = { recs = {}, got = false, dirty = false, ask_at = -100000, ens_at = -100000, applied = {}, marks = {}, quiet = 0, err_logged = false }
+
+-- true while this script makes a task that must not produce a "new / completed" news (coop_actor.script checks it in the task callback)
+function quiet_now()
+    return cli.quiet > 0
+end
+
+local function parse(msg)
+    local f = split(msg, SEP)
+    if not f[1] or f[1] == "" then return nil end
+    return {
+        id = f[1], state = tonumber(f[2]) or 1, type = tonumber(f[3]) or 1, prio = tonumber(f[4]) or 1, icon = f[5] or "",
+        title = f[6] or "", descr = f[7] or "", ml = f[8] or "", obj = tonumber(f[9]) or NO_OBJECT,
+        x = tonumber(f[10]), y = tonumber(f[11]), z = tonumber(f[12]), lvl = f[13] or ""
+    }
+end
+
+local function on_tsk(payload)
+    if alife() ~= nil then return end
+    local rec = parse(payload or "")
+    if not rec then return end
+    cli.recs[rec.id] = rec
+    cli.got = true
+    cli.dirty = true
+end
+coop_net.register("tsk", on_tsk)
+
+local function remove_mark(id)
+    local m = cli.marks[id]
+    if m then
+        if m.kind == "pos" then pcall(function() level.map_remove_user_spot(m.ml, m.sid) end) end
+        cli.marks[id] = nil
+    end
+end
+
+-- the map mark of a task (only while it is in progress). The target object is online on this client (a story NPC near the player): the normal mark bound to the OBJECT,
+-- it follows the NPC as on the host. The target is far away (no object here): a user mark on the coordinates that the host sends (A-Life of the host knows the position).
+local function sync_mark(rec, gt)
+    local want = rec.state == 1 and rec.ml ~= "" and rec.obj ~= NO_OBJECT
+    if not want then
+        remove_mark(rec.id)
+        return
+    end
+    local now = time_global()
+    local m = cli.marks[rec.id]
+    local online = false
+    pcall(function() online = level.object_by_id(rec.obj) ~= nil end)
+    if m and m.kind == "obj" and not online and m.obj == rec.obj and m.ml == rec.ml and now - m.since < 5000 then
+        return -- the object left for a moment: keep the mark
+    end
+    if online then
+        if m and m.kind == "obj" and m.obj == rec.obj and m.ml == rec.ml then return end
+        remove_mark(rec.id)
+        gt:change_map_location(rec.ml, rec.obj)
+        cli.marks[rec.id] = { kind = "obj", ml = rec.ml, obj = rec.obj, since = now }
+        clog("[coop-task] client mark of " .. tostring(rec.id) .. " follows the object " .. tostring(rec.obj) .. " (type " .. tostring(rec.ml) .. ")")
+        return
+    end
+    -- no object on this client: the coordinates
+    if not level.map_add_user_spot or not level.map_remove_user_spot or not level.map_has_user_spot then return end
+    if rec.x == nil or rec.y == nil or rec.z == nil or rec.lvl ~= level.name() then
+        remove_mark(rec.id)
+        return
+    end
+    if m and m.kind == "pos" then
+        local dx, dz = m.x - rec.x, m.z - rec.z
+        local moved = math.sqrt(dx * dx + dz * dz)
+        if m.ml ~= rec.ml or m.obj ~= rec.obj or moved > MARK_MOVE_M or not level.map_has_user_spot(m.ml, m.sid) then
+            remove_mark(rec.id)
+            m = nil
+        end
+    elseif m then
+        remove_mark(rec.id)
+        m = nil
+    end
+    if not m then
+        local sid = level.map_add_user_spot(rec.ml, rec.lvl, rec.x, rec.y, rec.z, "")
+        if sid ~= nil and sid ~= 65535 then
+            cli.marks[rec.id] = { kind = "pos", sid = sid, ml = rec.ml, obj = rec.obj, x = rec.x, y = rec.y, z = rec.z, since = now }
+            gt:change_map_location(rec.ml, sid)
+            clog("[coop-task] client mark of " .. tostring(rec.id) .. " on the coordinates, type=" .. tostring(rec.ml) .. " spot=" .. tostring(sid))
+        elseif not cli.mark_fail_logged then
+            cli.mark_fail_logged = true
+            clog("[coop-task] client could not make a map mark for " .. tostring(rec.id) .. " type=" .. tostring(rec.ml) .. " (spot id " .. tostring(sid) .. ")")
+        end
+    end
+end
+
+local function ensure_task(rec)
+    local gt = db.actor:get_task(rec.id, false)
+    local before = cli.applied[rec.id]
+    if gt == nil then
+        -- a task that is finished already, or that this client had before (a new body lost it): no news
+        local quiet = rec.state ~= 1 or before ~= nil
+        if quiet then cli.quiet = cli.quiet + 1 end
+        local ok, err = pcall(function()
+            local t = CGameTask()
+            t:set_id(rec.id)
+            t:set_type(rec.type)
+            t:set_title(rec.title)
+            t:set_description(rec.descr)
+            t:set_priority(rec.prio)
+            if rec.icon ~= "" then t:set_icon_name(rec.icon) end
+            db.actor:give_task(t, 0, false, 0)
+        end)
+        if ok and rec.state ~= 1 then
+            pcall(function() db.actor:set_task_state(rec.state == 2 and task.completed or task.fail, rec.id) end)
+        end
+        if quiet then cli.quiet = cli.quiet - 1 end
+        if not ok then
+            clog("[coop-task] client could not make task " .. tostring(rec.id) .. ": " .. tostring(err))
+            return
+        end
+        cli.applied[rec.id] = { title = rec.title, descr = rec.descr }
+        clog("[coop-task] client made task " .. tostring(rec.id) .. " state=" .. tostring(rec.state))
+        gt = db.actor:get_task(rec.id, false)
+    else
+        local in_progress = db.actor:get_task(rec.id, true) ~= nil
+        if in_progress and rec.state ~= 1 then
+            -- the host finished it: the normal callback shows the news
+            pcall(function() db.actor:set_task_state(rec.state == 2 and task.completed or task.fail, rec.id) end)
+            clog("[coop-task] client closed task " .. tostring(rec.id) .. " state=" .. tostring(rec.state))
+        end
+        if before == nil then
+            cli.applied[rec.id] = { title = rec.title, descr = rec.descr }
+        elseif in_progress and (before.title ~= rec.title or before.descr ~= rec.descr) then
+            before.title = rec.title
+            before.descr = rec.descr
+            pcall(function()
+                gt:set_title(rec.title)
+                gt:set_description(rec.descr)
+                news_manager.send_task(db.actor, "updated", gt)
+            end)
+        end
+    end
+    if gt ~= nil then sync_mark(rec, gt) else remove_mark(rec.id) end
+end
+
+-- every frame on a local actor (coop_actor_binder:update); the work is throttled here
+function client_tick()
+    if alife() ~= nil or not db.actor then return end
+    local now = time_global()
+    if not cli.got and now - cli.ask_at > 5000 then
+        cli.ask_at = now
+        coop_net.send_host("tskreq", "1")
+    end
+    if not cli.dirty and now - cli.ens_at < 2000 then return end
+    cli.dirty = false
+    cli.ens_at = now
+    for id, rec in pairs(cli.recs) do
+        local ok, err = pcall(ensure_task, rec)
+        if not ok and not cli.err_logged then
+            cli.err_logged = true
+            clog("[coop-task] client task " .. tostring(id) .. " failed: " .. tostring(err))
+        end
+    end
+end

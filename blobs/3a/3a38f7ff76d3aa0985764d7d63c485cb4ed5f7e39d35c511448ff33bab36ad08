@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<!-- COOP: the tab "Cooperative" of the options window (coop_options.script). The look is the same as the tabs of the mod (zz_main ui_mm_opt.xml / ui_mm_opt_16.xml).
+     votel2: the page is a scroll view 466 x 395 (profile field_archive, bar always shown) like the other tabs; every row is a window row_text / row_slider,
+     y of the nodes inside is relative to the row. A slider row: the caption on the left (x 16), the slider on the right (x 228), the description below. -->
+<w>
+  <coop_tab x="0" y="0" width="123" height="34">
+    <button x="0" y="0" width="123" height="34" id="coop" stretch="1">
+      <texture>pf_fa_tab</texture>
+      <text font="ui_font_pf_fa_menu" align="l" vert_align="c" r="190" g="184" b="169" x="12">coop_opt_tab</text>
+      <text_color><e r="190" g="184" b="169"/><h r="210" g="203" b="187"/><t r="181" g="121" b="30"/><d r="91" g="88" b="80"/></text_color>
+    </button>
+  </coop_tab>
+  <scroll_v x="0" y="0" width="466" height="395" right_ident="0" left_ident="0" top_indent="0" bottom_indent="0" vert_interval="0" always_show_scroll="1" scroll_profile="field_archive"/>
+  <row_text width="466" height="140"/>
+  <row_slider width="466" height="140"/>
+  <nametags>
+    <label x="16" y="2" width="372" height="30"><text font="letterica16" r="190" g="184" b="169" vert_align="c">coop_opt_nametags</text></label>
+    <check x="397" y="3" width="20" height="27" stretch="1"><texture>pf_fa_checkbox</texture></check>
+  </nametags>
+  <hint x="16" y="40" width="420" height="96"><text font="letterica16" r="145" g="141" b="132" complex_mode="1">coop_opt_nametags_hint</text></hint>
+  <furnghost>
+    <label x="16" y="2" width="372" height="30"><text font="letterica16" r="190" g="184" b="169" vert_align="c">coop_opt_furnghost</text></label>
+    <check x="397" y="3" width="20" height="27" stretch="1"><texture>pf_fa_checkbox</texture></check>
+  </furnghost>
+  <hint_furnghost x="16" y="40" width="420" height="96"><text font="letterica16" r="145" g="141" b="132" complex_mode="1">coop_opt_furnghost_hint</text></hint_furnghost>
+  <carfov>
+    <label x="16" y="2" width="372" height="30"><text font="letterica16" r="190" g="184" b="169" vert_align="c">coop_opt_carfov</text></label>
+    <check x="397" y="3" width="20" height="27" stretch="1"><texture>pf_fa_checkbox</texture></check>
+  </carfov>
+  <hint_carfov x="16" y="40" width="420" height="96"><text font="letterica16" r="145" g="141" b="132" complex_mode="1">coop_opt_carfov_hint</text></hint_carfov>
+  <autosave>
+    <label x="16" y="2" width="204" height="30"><text font="letterica16" r="190" g="184" b="169" vert_align="c">coop_opt_autosave</text></label>
+    <track x="228" y="13" width="184" height="18" is_integer="1" step="1" magnitude="1" show_value="1"/>
+  </autosave>
+  <hint_autosave x="16" y="40" width="420" height="96"><text font="letterica16" r="145" g="141" b="132" complex_mode="1">coop_opt_autosave_hint</text></hint_autosave>
+  <recperiod>
+    <label x="16" y="2" width="204" height="30"><text font="letterica16" r="190" g="184" b="169" vert_align="c">coop_opt_recperiod</text></label>
+    <track x="228" y="13" width="184" height="18" is_integer="1" step="1" magnitude="1" show_value="1"/>
+  </recperiod>
+  <hint_recperiod x="16" y="40" width="420" height="96"><text font="letterica16" r="145" g="141" b="132" complex_mode="1">coop_opt_recperiod_hint</text></hint_recperiod>
+</w>

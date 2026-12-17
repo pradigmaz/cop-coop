@@ -1,0 +1,52 @@
+-- coop prototype: called by the engine when the client connects
+-- COOP: a pure client has no A-Life (alife() == nil), but the solo scripts of NPCs, mutants and dynamic stashes
+-- call alife() unconditionally and raise fatal Lua errors. On such a client the NPC/mutant script binders
+-- are replaced by no-ops (the bodies are still spawned and synchronised by the engine, only the solo logic is skipped).
+local coop_done = false
+
+local function coop_log(msg)
+    pcall(function()
+        local f = io.open(getFS():update_path("$logs$", "coop_lua.log"), "ab")
+        if f then f:write(tostring(msg) .. "\n") f:close() end
+    end)
+end
+
+-- wrap mod[name] so that a Lua error is logged once (with traceback) and swallowed instead of being fatal
+local function coop_guard(mod, name)
+    pcall(function()
+        local orig = mod[name]
+        if type(orig) ~= "function" then return end
+        local logged = false
+        mod[name] = function(...)
+            local args = {...}
+            local ok, r = xpcall(function() return orig(unpack(args)) end, function(e) return tostring(e) .. " | " .. tostring(debug.traceback("", 2)) end)
+            if ok then return r end
+            if not logged then
+                logged = true
+                coop_log("[coop-cl] guarded " .. tostring(name) .. " error: " .. tostring(r))
+            end
+        end
+    end)
+end
+
+local function coop_client_isolate()
+    if coop_done then return end
+    if OnServer() or alife() ~= nil then return end
+    coop_done = true
+    pcall(function()
+        if bind_stalker then bind_stalker.init = function(obj) end end
+        if bind_monster then bind_monster.bind = function(obj) end end
+        if pf_dynamic_stashes then pf_dynamic_stashes.on_actor_item_take = function(item, prev) end end
+        if pf_story_encounter then
+            coop_guard(pf_story_encounter, "update")
+            coop_guard(pf_story_encounter, "on_actor_item_take")
+            coop_guard(pf_story_encounter, "reset")
+        end
+    end)
+    coop_log("[coop-cl] client isolation installed (NPC/monster binders disabled)")
+end
+coop_client_isolate()
+
+function on_connected()
+    coop_client_isolate()
+end

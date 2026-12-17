@@ -1,0 +1,56 @@
+{
+ "schema": 1,
+ "releases": [
+  {
+   "id": "v0.11.3-alpha",
+   "kord": [
+    "2026.12.14-dev.148"
+   ],
+   "kord_label": "dev.148",
+   "manifest": "releases/v0.11.3-alpha.json",
+   "created": "2026-12-17T08:39:06Z",
+   "notes": "Общий диалог с Проводником для всех игроков (окно у клиента, сообщение о металлодетекторе, FOV), задания хоста у клиентов с метками на NPC, клиент видит NPC целиком, Проводник поворачивается к игрокам, звук КПК у клиента, время мира в сохранениях, клиент не падает при закрытии хоста с открытым рюкзаком"
+  },
+  {
+   "id": "v0.11.2-alpha",
+   "kord": [
+    "2026.12.14-dev.148"
+   ],
+   "kord_label": "dev.148",
+   "manifest": "releases/v0.11.2-alpha.json",
+   "created": "2026-12-16T16:09:16Z",
+   "notes": "Проводник и диалоги с NPC: общий сюжет работает в A-Life, сообщения о заданиях в журнале, показ задания по Tab, оружие убирается в диалоге, исправлены оплата и ремонт"
+  },
+  {
+   "id": "v0.11.1-alpha",
+   "kord": [
+    "2026.12.14-dev.148"
+   ],
+   "kord_label": "dev.148",
+   "manifest": "releases/v0.11.1-alpha.json",
+   "created": "2026-12-16T10:18:23Z",
+   "notes": "Хост: оплата у NPC, ремонт у Азота, память NPC в сохранениях. Закрытый тест."
+  },
+  {
+   "id": "v0.11.0-alpha",
+   "kord": [
+    "2026.12.14-dev.148"
+   ],
+   "kord_label": "dev.148",
+   "manifest": "releases/v0.11.0-alpha.json",
+   "created": "2026-12-15T19:29:20Z",
+   "notes": "Первый тестовый выпуск для игры dev.148 (закрытый тест)."
+  }
+ ],
+ "latest": "v0.11.3-alpha",
+ "mirrors": [
+  "https://gitlab.com/coop-group3741651/coop-project/-/raw/coop-release/",
+  "https://gitea.com/sirhimus/cop-coop/raw/branch/coop-release/"
+ ],
+ "updater": {
+  "version": "1.0.3",
+  "name": "CoopUpdater.exe",
+  "size": 39408136,
+  "sha256": "9f96bac86414ce02f4d2ed27bf0de7f7232048ae38fd63b0f353281921c85318"
+ }
+}

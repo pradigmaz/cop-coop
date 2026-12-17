@@ -1,0 +1,560 @@
+-- COOP: stats2 (K2) -- the statistics of every player is counted SEPARATELY (the host is the authority).
+-- Solo (Cord): one set of counters for the whole game. In coop a kill, a found stash and the time in the Zone go to the player who made them.
+-- Step 1 (this file): the host counts every player and shows ITS OWN numbers in the PDA (native page + AWAY text). The numbers of the clients are
+-- counted and written to coop_lua.log ([coop-stats]); sending them to the clients is the next step (the client still shows its local numbers).
+-- Files: this script + gamedata\configs\mod_script_zz_coop_stats.ltx ( ![common] / >script = coop_stats ).
+-- Hooks: coop_net.script (boxopen / boxtake of a client call ctx_begin / ctx_end), runtime wrappers installed here (no file of Cord is changed):
+--   bind_monster.generic_object_binder.death_callback and xr_motivator.motivator_binder.death_callback (who killed), pf_dynamic_stashes.get_searched_stash_count,
+--   pf_pda_player_stats.local_values (days), pda.get_time_elapsed.
+-- The data goes into the world save (root.coop_stats, the same way as coop_saves): players[nick] = { km, ks, art, sec, st = { green, cyan, purple, orange, red } }
+local FORMAT = 1
+local TIERS = { "green", "cyan", "purple", "orange", "red" }
+local TIERSET = { green = true, cyan = true, purple = true, orange = true, red = true }
+local TICK_MS = 2000
+local SNAP_MS = 60000
+local MAX_HOOK_TRIES = 30
+
+local data = {}          -- nick -> record
+local remote_me = nil    -- the record of a client (filled by the next step)
+local registered = false
+local orig_count = nil   -- the original pf_dynamic_stashes.get_searched_stash_count (the WORLD counter)
+local last_world = nil   -- tier -> the world counter at the last look
+local last_gt = nil      -- the game time at the last tick
+local ctx_nick = nil     -- the nick of the client whose box event is being processed
+local next_tick = 0
+local next_snap = 0
+local hook_tries = 0
+local hooks_done = false
+local hooks = { monster = false, stalker = false, stash = false, values = false, elapsed = false }
+local hook_log = {}
+local alien_logs = 0
+local fired = { monster = 0, stalker = 0 }
+
+local function level_up()
+    -- COOP: crashfix1: IsGameTypeSingle() / alife() crash while the scripts are being loaded (no level yet)
+    local ok, res = pcall(function() return level ~= nil and level.present ~= nil and level.present() == true end)
+    return ok and res == true
+end
+
+local function is_single()
+    if not level_up() then return false end
+    local ok, res = pcall(function() return IsGameTypeSingle() end)
+    return ok and res == true
+end
+
+local function is_host()
+    if not level_up() then return false end
+    local ok, res = pcall(function() return alife() ~= nil end)
+    return ok and res == true
+end
+
+local function side()
+    if not level_up() then return "init" end -- COOP: crashfix1 (the log lines of the load time)
+    if is_single() then return "solo" end
+    if is_host() then return "host" end
+    return "client"
+end
+
+local function L(s)
+    local line = "[coop-stats] (" .. side() .. ") " .. tostring(s)
+    pcall(function()
+        local f = io.open(getFS():update_path("$logs$", "coop_lua.log"), "a")
+        if f then f:write(line .. "\n") f:close() end
+    end)
+end
+
+local function nick_of(obj)
+    if not obj then return nil end
+    local ok, name = pcall(function() return obj:name() end)
+    if ok and type(name) == "string" and name ~= "" then return name end
+    return nil
+end
+
+local function host_nick()
+    if not db or not db.actor then return nil end
+    return nick_of(db.actor)
+end
+
+local function new_rec()
+    return { km = 0, ks = 0, art = 0, sec = 0, st = { green = 0, cyan = 0, purple = 0, orange = 0, red = 0 } }
+end
+
+local function native_stat(name)
+    local ok, v = pcall(function() return xr_statistic.actor_statistic[name] end)
+    if ok then return math.floor(tonumber(v) or 0) end
+    return 0
+end
+
+-- the WORLD counters of the found stashes (Cord): shared by everybody, we only watch how they grow
+local function world_counts()
+    if orig_count == nil then return nil end
+    local t = {}
+    for _, tier in ipairs(TIERS) do
+        local ok, v = pcall(orig_count, tier)
+        t[tier] = ok and math.floor(tonumber(v) or 0) or 0
+    end
+    return t
+end
+
+local function get_rec(nick)
+    if not nick then return nil end
+    local r = data[nick]
+    if r then return r end
+    r = new_rec()
+    if is_host() and nick == host_nick() then
+        -- the host owns everything that was found before the coop part of this world
+        r.km = native_stat("killed_monsters")
+        r.ks = native_stat("killed_stalkers")
+        r.art = native_stat("artefacts_founded")
+        pcall(function() r.sec = math.floor(tonumber(game.get_game_time():diffSec(level.get_start_time())) or 0) end)
+        local wc = world_counts()
+        if wc then
+            for _, tier in ipairs(TIERS) do r.st[tier] = wc[tier] end
+            if last_world == nil then last_world = wc end
+        end
+        L("record of the host '" .. nick .. "' created from the numbers of the world: mutants=" .. r.km .. " stalkers=" .. r.ks ..
+          " zone=" .. r.sec .. "s stashes=" .. r.st.green .. "/" .. r.st.cyan .. "/" .. r.st.purple .. "/" .. r.st.orange .. "/" .. r.st.red)
+    end
+    data[nick] = r
+    return r
+end
+
+-- which record is shown on THIS machine: the host shows its own, a client shows what the host sent (next step); solo: nil = Cord's numbers
+local function mine()
+    local ok, res = pcall(function()
+        if is_single() then return nil end
+        if not is_host() then return remote_me end
+        local hn = host_nick()
+        if not hn then return nil end
+        return get_rec(hn)
+    end)
+    if ok then return res end
+    return nil
+end
+
+-- ---- kills ----
+-- called (inside a pcall) before the original death_callback of every monster / stalker of the host
+function on_kill(who, victim, kind)
+    if is_single() or not is_host() then return end
+    fired[kind] = (fired[kind] or 0) + 1
+    if fired[kind] == 1 then L("the " .. kind .. " death hook works (first death seen)") end
+    if not who then return end
+    local players = nil
+    pcall(function() players = coop_actor.players() end)
+    local id = nil
+    pcall(function() id = who:id() end)
+    local nick = nil
+    if players and id and players[id] then nick = nick_of(who) end
+    local vsec = ""
+    pcall(function() vsec = tostring(victim and victim:section() or "") end)
+    if not nick then
+        local ksec = ""
+        pcall(function() ksec = tostring(who:section() or "") end)
+        if alien_logs < 12 and string.find(ksec, "actor", 1, true) then
+            alien_logs = alien_logs + 1
+            L("kill: the killer id=" .. tostring(id) .. " section=" .. ksec .. " is not in the player registry, victim=" .. vsec)
+        end
+        return
+    end
+    local r = get_rec(nick)
+    if not r then return end
+    if kind == "stalker" then r.ks = r.ks + 1 else r.km = r.km + 1 end
+    L("kill: " .. kind .. " (" .. vsec .. ") -> " .. nick .. " (mutants=" .. r.km .. " stalkers=" .. r.ks .. ")")
+end
+
+-- ---- found stashes ----
+local function add_stash(nick, tier, n)
+    local r = get_rec(nick)
+    if not r then return end
+    r.st[tier] = (tonumber(r.st[tier]) or 0) + n
+    L("stash: " .. tier .. " +" .. n .. " -> " .. nick .. " (green=" .. r.st.green .. " cyan=" .. r.st.cyan .. " purple=" .. r.st.purple ..
+      " orange=" .. r.st.orange .. " red=" .. r.st.red .. ")")
+end
+
+-- what grew in the world counters since the last look goes to the nick
+local function credit_delta(nick)
+    local cur = world_counts()
+    if not cur then return end
+    if last_world and nick then
+        for _, tier in ipairs(TIERS) do
+            local d = (cur[tier] or 0) - (last_world[tier] or 0)
+            if d > 0 then add_stash(nick, tier, d) end
+        end
+    end
+    last_world = cur
+end
+
+-- called by coop_net.script around the box events of a client (the host runs the stash manager for it)
+function ctx_begin(actor_id)
+    pcall(function()
+        if is_single() or not is_host() then return end
+        local hn = host_nick()
+        if hn then credit_delta(hn) end -- what happened before this event is the host's
+        ctx_nick = nick_of(level.object_by_id(tonumber(actor_id) or -1))
+    end)
+end
+
+function ctx_end()
+    pcall(function()
+        local n = ctx_nick
+        ctx_nick = nil
+        if n then credit_delta(n) end
+    end)
+end
+
+-- ---- what the PDA shows ----
+local function fmt_elapsed(seconds)
+    if seconds < 60 then
+        return string.format("%d %s", seconds, game.translate_string("ui_st_secs"))
+    elseif seconds < 3600 then
+        return string.format("%d %s", seconds / 60, game.translate_string("ui_st_mins"))
+    elseif seconds < 86400 then
+        return string.format("%d %s", seconds / 60 / 60, game.translate_string("ui_st_hours"))
+    end
+    return string.format("%d %s", seconds / 60 / 60 / 24, game.translate_string("ui_st_days"))
+end
+
+local function hook_death(kind, getcls)
+    if hooks[kind] then return end
+    local err_text = nil
+    local ok, err = pcall(function()
+        local cls = getcls()
+        local orig = cls.death_callback
+        if type(orig) ~= "function" then error("death_callback is " .. type(orig)) end
+        local function wrapper(self, victim, who)
+            pcall(on_kill, who, self.object, kind)
+            return orig(self, victim, who)
+        end
+        cls.death_callback = wrapper
+        hooks[kind] = true
+        err_text = (cls.death_callback == wrapper) and "same function" or "other object"
+    end)
+    if hooks[kind] then
+        L("hook " .. kind .. ": installed (a read back gives: " .. tostring(err_text) .. ")")
+    elseif not hook_log[kind] or hook_tries >= MAX_HOOK_TRIES then
+        hook_log[kind] = true
+        L("hook " .. kind .. ": FAILED (try " .. hook_tries .. "): " .. tostring(err))
+    end
+end
+
+local function hook_stash()
+    if hooks.stash then return end
+    local ok, err = pcall(function()
+        local ns = pf_dynamic_stashes
+        local orig = ns.get_searched_stash_count
+        if type(orig) ~= "function" then error("get_searched_stash_count is " .. type(orig)) end
+        orig_count = orig
+        ns.get_searched_stash_count = function(tier)
+            local good, res = pcall(function()
+                local me = mine()
+                if me and TIERSET[tier] then return math.floor(tonumber(me.st[tier]) or 0) end
+                return nil
+            end)
+            if good and res ~= nil then return res end
+            return orig(tier)
+        end
+        hooks.stash = true
+    end)
+    if hooks.stash then L("hook stash counter: installed")
+    elseif not hook_log.stash or hook_tries >= MAX_HOOK_TRIES then hook_log.stash = true L("hook stash counter: FAILED (try " .. hook_tries .. "): " .. tostring(err)) end
+end
+
+local function hook_values()
+    if hooks.values then return end
+    local ok, err = pcall(function()
+        local ns = pf_pda_player_stats
+        local orig = ns.local_values
+        if type(orig) ~= "function" then error("local_values is " .. type(orig)) end
+        ns.local_values = function()
+            local v = orig()
+            pcall(function()
+                local me = mine()
+                if v and me and not v.no_data then
+                    local days = math.max(0, math.floor((tonumber(me.sec) or 0) / 86400))
+                    v[6] = (tonumber(v[6]) or 0) - (tonumber(v[3]) or 0) + days
+                    v[3] = days
+                end
+            end)
+            return v
+        end
+        hooks.values = true
+    end)
+    if hooks.values then L("hook local_values (days): installed")
+    elseif not hook_log.values or hook_tries >= MAX_HOOK_TRIES then hook_log.values = true L("hook local_values (days): FAILED (try " .. hook_tries .. "): " .. tostring(err)) end
+end
+
+local function hook_elapsed()
+    if hooks.elapsed then return end
+    local ok, err = pcall(function()
+        local orig = pda.get_time_elapsed
+        if type(orig) ~= "function" then error("get_time_elapsed is " .. type(orig)) end
+        pda.get_time_elapsed = function()
+            local good, res = pcall(function()
+                local me = mine()
+                if me then return fmt_elapsed(math.floor(tonumber(me.sec) or 0)) end
+                return nil
+            end)
+            if good and res ~= nil then return res end
+            return orig()
+        end
+        hooks.elapsed = true
+    end)
+    if hooks.elapsed then L("hook time in the Zone: installed")
+    elseif not hook_log.elapsed or hook_tries >= MAX_HOOK_TRIES then hook_log.elapsed = true L("hook time in the Zone: FAILED (try " .. hook_tries .. "): " .. tostring(err)) end
+end
+
+-- ---- COOP: cache1: a separate list of players for the coop chat ----
+-- Kord's cache keys the records by "address:port" of the IRC profile. The coop profile is on the same server as the solo profile main-1,
+-- so solo players were listed in the coop PDA. The four cache functions that take a profile get a copy with the address "coop@<address>"
+-- when the profile is the coop one (history_namespace). Nothing is moved or deleted: the old records stay under the old key.
+local CACHE_PREFIX = "coop@"
+local cache_ns = nil
+local cache_logged = {}
+
+local function coop_namespace()
+    if cache_ns then return cache_ns end
+    local ok, ns = pcall(function() return coop_irc.namespace() end)
+    if ok and type(ns) == "string" and ns ~= "" then cache_ns = ns return ns end
+    return "coop" -- the default of the shipped configs\coop_irc.ltx; not remembered, coop_irc may not be ready yet
+end
+
+local function cache_profile(profile)
+    if type(profile) ~= "table" then return profile end
+    local ns = tostring(profile.history_namespace or ""):lower()
+    if ns == "" then
+        if not cache_logged.nons then cache_logged.nons = true L("cache: the IRC profile has no history_namespace, the list is NOT separated") end
+        return profile
+    end
+    if ns ~= coop_namespace() then return profile end
+    local addr = tostring(profile.address or "")
+    if addr:sub(1, #CACHE_PREFIX) == CACHE_PREFIX then return profile end
+    local copy = {}
+    for k, v in pairs(profile) do copy[k] = v end
+    copy.address = CACHE_PREFIX .. addr
+    if not cache_logged.used then
+        cache_logged.used = true
+        L("cache: the coop chat profile uses its own list of players (key '" .. string.lower(copy.address) .. ":" .. tostring(copy.port) .. "')")
+    end
+    return copy
+end
+
+local function hook_cache()
+    if hooks.cache then return end
+    local ok, err = pcall(function()
+        local ns = pf_player_stats_cache
+        local names = { "bind_self", "sync", "records", "is_operator" }
+        for _, name in ipairs(names) do
+            if type(ns[name]) ~= "function" then error(name .. " is " .. type(ns[name])) end
+        end
+        for _, name in ipairs(names) do
+            local orig = ns[name]
+            ns[name] = function(profile, ...) return orig(cache_profile(profile), ...) end
+        end
+        hooks.cache = true
+    end)
+    if hooks.cache then L("hook player list cache: installed")
+    elseif not hook_log.cache or hook_tries >= MAX_HOOK_TRIES then hook_log.cache = true L("hook player list cache: FAILED (try " .. hook_tries .. "): " .. tostring(err)) end
+end
+
+local function ensure_hooks(early)
+    if hooks_done then return end
+    if not early then hook_tries = hook_tries + 1 end
+    hook_death("monster", function() return bind_monster.generic_object_binder end)
+    hook_death("stalker", function() return xr_motivator.motivator_binder end)
+    hook_cache() -- COOP: cache1 (early: the IRC syncs can start before the first tick)
+    if early then return end -- the PDA hooks are installed by the tick (the scripts of Cord are all loaded by then)
+    hook_stash()
+    hook_values()
+    hook_elapsed()
+    if (hooks.monster and hooks.stalker and hooks.stash and hooks.values and hooks.elapsed and hooks.cache) or hook_tries >= MAX_HOOK_TRIES then
+        hooks_done = true
+    end
+end
+
+-- ---- the tick of the host ----
+local function mirror_host(r)
+    if not r then return end
+    pcall(function()
+        local s = xr_statistic.actor_statistic
+        if type(s) == "table" then
+            s.killed_monsters = r.km
+            s.killed_stalkers = r.ks
+        end
+    end)
+end
+
+local function snapshot()
+    local n = 0
+    for nick, r in pairs(data) do
+        n = n + 1
+        if n <= 8 then
+            L(string.format("snapshot '%s': mutants=%d stalkers=%d zone=%ds stashes=%d/%d/%d/%d/%d", nick, math.floor(r.km), math.floor(r.ks), math.floor(r.sec),
+                math.floor(r.st.green), math.floor(r.st.cyan), math.floor(r.st.purple), math.floor(r.st.orange), math.floor(r.st.red)))
+        end
+    end
+end
+
+local function tick()
+    if is_single() or not is_host() then return end
+    if not db or not db.actor then return end
+    ensure_hooks()
+    local hn = host_nick()
+    if not hn then return end
+    local players = {}
+    pcall(function() players = coop_actor.players() or {} end)
+    local nicks = {}
+    nicks[hn] = true
+    for _, obj in pairs(players) do
+        local n = nick_of(obj)
+        if n then nicks[n] = true end
+    end
+    for n, _ in pairs(nicks) do get_rec(n) end
+    -- the time in the Zone (the game time, like Cord does) goes to every player who is online
+    local gt = game.get_game_time()
+    if last_gt ~= nil then
+        local dt = tonumber(gt:diffSec(last_gt)) or 0
+        if dt > 0 and dt < 172800 then
+            for n, _ in pairs(nicks) do
+                local r = get_rec(n)
+                if r then r.sec = r.sec + dt end
+            end
+        end
+    end
+    last_gt = gt
+    credit_delta(hn) -- the stashes that nobody else is credited with are the host's
+    mirror_host(get_rec(hn))
+    local now = time_global()
+    push_all(now, nicks) -- COOP: stats3
+    if now >= next_snap then
+        next_snap = now + SNAP_MS
+        snapshot()
+    end
+end
+
+-- ---- COOP: stats3 (K2 step 2): the host sends every client ITS OWN numbers, the client shows them in its PDA ----
+local SYNC_MS = 5000
+local next_sync = 0
+local got_first = false
+local seen_msgs = 0
+local miss_logged = false
+local seen_nicks = {}
+
+-- host: one text message per online client: "km;ks;art;sec;green;cyan;purple;orange;red;nick" (the nick is last: it may contain anything)
+function push_all(now, nicks)
+    if now < next_sync then return end
+    next_sync = now + SYNC_MS
+    local hn = host_nick()
+    for nick, _ in pairs(nicks) do
+        local r = data[nick]
+        if r and nick ~= hn then
+            local msg = string.format("%d;%d;%d;%d;%d;%d;%d;%d;%d;%s", math.floor(r.km), math.floor(r.ks), math.floor(r.art), math.floor(r.sec),
+                math.floor(r.st.green), math.floor(r.st.cyan), math.floor(r.st.purple), math.floor(r.st.orange), math.floor(r.st.red), nick)
+            pcall(function() coop_net.send("statsync", msg) end)
+        end
+    end
+end
+
+-- client: the handler of "statsync" (registered in on_game_start); every client gets the messages of all clients, it keeps only its own
+function on_sync(payload)
+    if is_host() then return end
+    local ok, err = pcall(function()
+        local km, ks, art, sec, g, c, p, o, r, nick = string.match(payload or "", "^(%d+);(%d+);(%d+);(%d+);(%d+);(%d+);(%d+);(%d+);(%d+);(.+)$")
+        if not nick then return end
+        local mine_nick = (db and db.actor) and nick_of(db.actor) or nil
+        if not mine_nick then return end
+        seen_msgs = seen_msgs + 1
+        seen_nicks[nick] = true
+        if string.lower(mine_nick) ~= string.lower(nick) then
+            if seen_msgs >= 8 and not got_first and not miss_logged then
+                miss_logged = true
+                local list = ""
+                for n, _ in pairs(seen_nicks) do list = list .. "'" .. n .. "' " end
+                L("sync: no message for my nick '" .. mine_nick .. "', the messages were for: " .. list)
+            end
+            return
+        end
+        local rec = new_rec()
+        rec.km, rec.ks, rec.art, rec.sec = tonumber(km) or 0, tonumber(ks) or 0, tonumber(art) or 0, tonumber(sec) or 0
+        rec.st.green, rec.st.cyan, rec.st.purple = tonumber(g) or 0, tonumber(c) or 0, tonumber(p) or 0
+        rec.st.orange, rec.st.red = tonumber(o) or 0, tonumber(r) or 0
+        remote_me = rec
+        if not got_first then
+            got_first = true
+            L("numbers of '" .. nick .. "' received from the host: mutants=" .. rec.km .. " stalkers=" .. rec.ks .. " zone=" .. rec.sec .. "s stashes=" ..
+              rec.st.green .. "/" .. rec.st.cyan .. "/" .. rec.st.purple .. "/" .. rec.st.orange .. "/" .. rec.st.red)
+        end
+    end)
+    if not ok then L("sync error: " .. tostring(err)) end
+end
+
+local function client_tick()
+    if is_single() or is_host() then return end
+    if not db or not db.actor then return end
+    ensure_hooks() -- the PDA wrappers are needed on the client too
+    mirror_host(remote_me) -- the kills go to the native counters (the native page and the AWAY text read them)
+end
+
+function on_update()
+    local now = time_global()
+    if now < next_tick then return end
+    next_tick = now + TICK_MS
+    local ok, err
+    if is_host() then ok, err = pcall(tick) else ok, err = pcall(client_tick) end
+    if not ok then L("tick error: " .. tostring(err)) end
+end
+
+-- ---- the world save (like coop_saves: the callbacks are called twice per save, the table is rebuilt every time) ----
+function on_save_state(root)
+    pcall(function()
+        root.coop_stats = nil
+        if is_single() or not is_host() then return end
+        local players, n = {}, 0
+        for nick, r in pairs(data) do
+            players[nick] = { km = r.km, ks = r.ks, art = r.art, sec = math.floor(r.sec),
+                st = { green = r.st.green, cyan = r.st.cyan, purple = r.st.purple, orange = r.st.orange, red = r.st.red } }
+            n = n + 1
+        end
+        if n == 0 then return end
+        root.coop_stats = { format = FORMAT, players = players }
+    end)
+end
+
+function on_load_state(root)
+    local ok, err = pcall(function()
+        data = {}
+        last_world = nil
+        last_gt = nil
+        local c = root and root.coop_stats
+        if type(c) ~= "table" or type(c.players) ~= "table" then return end
+        local n = 0
+        for nick, r in pairs(c.players) do
+            if type(nick) == "string" and type(r) == "table" then
+                local rec = new_rec()
+                rec.km = math.floor(tonumber(r.km) or 0)
+                rec.ks = math.floor(tonumber(r.ks) or 0)
+                rec.art = math.floor(tonumber(r.art) or 0)
+                rec.sec = tonumber(r.sec) or 0
+                if type(r.st) == "table" then
+                    for _, tier in ipairs(TIERS) do rec.st[tier] = math.floor(tonumber(r.st[tier]) or 0) end
+                end
+                data[nick] = rec
+                n = n + 1
+            end
+        end
+        L("load_state: " .. n .. " player(s) restored from the save")
+    end)
+    if not ok then L("ERROR in load_state: " .. tostring(err)) end
+end
+
+function on_game_start()
+    if registered then return end
+    registered = true
+    RegisterScriptCallback("update", on_update)
+    RegisterScriptCallback("save_state", on_save_state)
+    RegisterScriptCallback("load_state", on_load_state)
+    pcall(function() coop_net.register("statsync", on_sync) end) -- COOP: stats3
+    pcall(ensure_hooks, true) -- as early as possible: a death callback is taken by an NPC when it appears
+    L("script loaded")
+end
+
+on_game_start()

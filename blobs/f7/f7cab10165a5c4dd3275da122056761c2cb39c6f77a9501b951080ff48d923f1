@@ -1,0 +1,3 @@
+; COOP: map window reads [level_maps_mp] outside single-player; register our level there (log: Level Map 'pripyat_full' not registered)
+![level_maps_mp]
+pripyat_full =

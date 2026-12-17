@@ -1,0 +1,863 @@
+-- COOP: minimal actor binder for mp_actor (no A-Life, no quests). Only the LOCAL player's actor goes live.
+local function coop_log(msg)
+    pcall(function()
+        local f = io.open(getFS():update_path("$logs$", "coop_lua.log"), "a")
+        if f then f:write(tostring(msg) .. "\n") f:close() end
+    end)
+end
+
+-- COOP: luabind game_object has no __eq (comparing two distinct wrappers, e.g. old vs respawned actor, is a fatal). Install one that compares ids.
+local eq_done = false
+local function coop_install_eq(obj)
+    if eq_done then return end
+    eq_done = true
+    local ok, err = pcall(function()
+        local mt = getmetatable(obj)
+        mt.__eq = function(x, y)
+            local ok2, r = pcall(function() return x:id() == y:id() end)
+            return ok2 and r or false
+        end
+    end)
+    coop_log("[coop] __eq install: " .. tostring(ok) .. " " .. tostring(err))
+end
+
+-- COOP: during disconnect some binders call db.del_obj(nil) (fatal in solo code). Guard it and log the first callers.
+local delobj_done, delobj_nil = false, 0
+local function coop_guard_del_obj()
+    if delobj_done then return end
+    delobj_done = true
+    local orig = db.del_obj
+    db.del_obj = function(o)
+        if o == nil then
+            delobj_nil = delobj_nil + 1
+            if delobj_nil <= 3 then
+                local ok, tb = pcall(function() return debug.traceback("del_obj(nil)", 2) end)
+                coop_log("[coop] db.del_obj(nil) skipped: " .. tostring(ok and tb or "no traceback"))
+            end
+            return
+        end
+        return orig(o)
+    end
+end
+
+-- COOP: PDA tabs of the new-mechanics addon. The engine calls lz_new_mechanics_pda.set_active_subdialog (a Lua functor) when a PDA tab is opened. On a coop client the
+-- script can raise an error (the orders tab needs the A-Life); the nonfatal handler swallows it, the functor returns no value and the engine reads a null pointer (fatal).
+-- A script error becomes "no page" (nil), which the engine handles.
+local pdatab_done, pdatab_err = false, 0
+local function coop_guard_pda_tabs()
+    if pdatab_done then return end
+    local ok, err = pcall(function()
+        local orig = lz_new_mechanics_pda.set_active_subdialog
+        if type(orig) ~= "function" then error("no set_active_subdialog") end
+        lz_new_mechanics_pda.set_active_subdialog = function(section)
+            local ok2, res = pcall(orig, section)
+            if ok2 then return res end
+            pdatab_err = pdatab_err + 1
+            if pdatab_err <= 3 then coop_log("[coop] PDA tab " .. tostring(section) .. " failed (no page shown): " .. tostring(res)) end
+            return nil
+        end
+        pdatab_done = true
+    end)
+    if not ok then coop_log("[coop] PDA tab guard not installed: " .. tostring(err)) end
+end
+
+-- COOP: surge fix. xr_sound.stop_sound_looped indexes looped_sound[id][name]; a respawned actor has a new id without that entry (fatal at the end of a surge).
+local snd_done, snd_err = false, 0
+local function coop_guard_sound()
+    if snd_done then return end
+    snd_done = true
+    local ok, err = pcall(function()
+        local orig = xr_sound.stop_sound_looped
+        xr_sound.stop_sound_looped = function(npc_id, sound)
+            local ok2, err2 = pcall(orig, npc_id, sound)
+            if not ok2 then
+                pcall(function() -- COOP: the sound was started under an old actor id (respawn): stop it under whatever id holds it
+                    for _, t in pairs(xr_sound.looped_sound or {}) do
+                        local sn = sound and t[sound]
+                        if sn and type(sn) ~= "string" then pcall(function() sn:stop() end); t[sound] = nil end
+                    end
+                end)
+                snd_err = snd_err + 1
+                if snd_err <= 3 then coop_log("[coop-surge] stop_sound_looped skipped: " .. tostring(err2)) end
+            end
+        end
+    end)
+end
+
+-- COOP: sound2 -- the sounds of the PDA messages on a CLIENT. xr_sound plays them through one queue slot of the actor: a message that comes while the slot is busy
+-- (or in the 1 s pause after a sound) is silent, and a failed callback (no db.storage on a client) leaves the slot busy for ever. A client plays these three sounds itself,
+-- at once, one sound per message (two messages within 0.4 s give one sound). The host is not touched.
+local pda_snd_done, pda_snd_last = false, -100000
+local pda_snd_hold = {}
+local PDA_SOUNDS = { pda_tips = true, pda_task = true, pda_news = true }
+local function coop_guard_pda_sounds()
+    if pda_snd_done then return end
+    pda_snd_done = true
+    pcall(function()
+        local orig = xr_sound.set_sound_play
+        xr_sound.set_sound_play = function(npc_id, sound, faction, point)
+            if alife() ~= nil or not PDA_SOUNDS[sound] or db.actor == nil or npc_id ~= db.actor:id() then
+                return orig(npc_id, sound, faction, point)
+            end
+            local played = false
+            local ok, err = pcall(function()
+                local now = time_global()
+                local th = sound_theme.theme and sound_theme.theme[sound]
+                if now - pda_snd_last < 400 then played = true; return end
+                local list = th and th.sound
+                if list == nil or #list == 0 then return end
+                local so = sound_object(list[math.random(1, #list)])
+                so.volume = 0.8
+                so:play_at_pos(db.actor, vector():set(0, 0, 0), 0, sound_object.s2d)
+                so.volume = 0.8
+                pda_snd_last = now
+                pda_snd_hold[#pda_snd_hold + 1] = so -- keep a reference so the sound is not collected while it plays
+                if #pda_snd_hold > 6 then table.remove(pda_snd_hold, 1) end
+                played = true
+            end)
+            if not ok then coop_log("[coop-sound] PDA sound failed (the old way is used): " .. tostring(err)) end
+            if played then return nil end
+            return orig(npc_id, sound, faction, point)
+        end
+    end)
+end
+
+-- COOP: meet1 -- the story object "actor" does not exist in coop: the solo hero is offline, get_story_object("actor") is nil (checked with coop_npcdiag.guide: story_actor=nil).
+-- An NPC with close_victim / far_victim = actor (the guide of the checkpoint, the Monolith guardian) got NO look target in xr_meet: its sight fell back to "danger",
+-- the body did not turn to the player and the legs played the turn animation on the spot ("stepping in place", the NPC looked at the barrier from time to time).
+-- Inside Cmeet_manager:update_state (and only there) "actor" is the nearest ALIVE player to the NPC (the solo rule: the hero). get_story_object is the original everywhere else.
+local meet_done, meet_err_logged, meet_used_logged = false, false, false
+local function coop_nearest_player(npc)
+    local best, best_d = nil, 1e9
+    pcall(function()
+        local np = npc:position()
+        for _, po in pairs(players()) do
+            if po:alive() then
+                local d = po:position():distance_to(np)
+                if d < best_d then best, best_d = po, d end
+            end
+        end
+    end)
+    return best
+end
+local function coop_guard_meet()
+    if meet_done then return end
+    local ok, err = pcall(function()
+        local cls = xr_meet.Cmeet_manager
+        local orig = cls.update_state
+        if orig == nil then return end
+        cls.update_state = function(self)
+            if alife() == nil then return orig(self) end
+            local gso = get_story_object
+            _G.get_story_object = function(id)
+                local o = gso(id)
+                if o == nil and id == "actor" then
+                    o = coop_nearest_player(self.npc) or db.actor
+                    if not meet_used_logged then
+                        meet_used_logged = true
+                        pcall(function() coop_log("[coop-meet] first use: the look target of " .. tostring(self.npc:name()) .. " is the player " .. tostring(o and o:id())) end)
+                    end
+                end
+                return o
+            end
+            local ok2, err2 = pcall(orig, self)
+            _G.get_story_object = gso
+            if not ok2 then error(err2, 0) end
+        end
+        meet_done = true
+        coop_log("[coop-meet] Cmeet_manager:update_state wrapped: the story object 'actor' is the nearest alive player")
+    end)
+    if not ok and not meet_err_logged then
+        meet_err_logged = true
+        coop_log("[coop-meet] NOT installed: " .. tostring(err))
+    end
+end
+
+-- COOP: the surge disables input before it kills the actor and nothing enables it again (solo reloads a save). Restore it.
+local function coop_restore_input(why)
+    pcall(level.enable_input)
+    pcall(level.show_weapon, true)
+    pcall(level.show_indicators)
+end
+
+-- COOP: wrist watch after a reconnect. pf_st_watch remembers (state.visible) that the watch is shown and never asks again, but every join builds a new HUD where it is hidden.
+-- Remember the last visibility the script set and re-apply it when a new local actor appears.
+local watch_orig, watch_last = nil, nil
+local function coop_guard_watch()
+    if watch_orig then return end
+    local ok, err = pcall(function()
+        local orig = player_hud.set_watch_visible
+        if type(orig) ~= "function" then error("no set_watch_visible") end
+        watch_orig = orig
+        player_hud.set_watch_visible = function(v)
+            local r = orig(v)
+            if r then watch_last = v end
+            return r
+        end
+    end)
+end
+
+-- COOP: weather. Only the HOST runs the solo WeatherManager (it picks a new weather every game hour);
+-- the engine mirrors every level.set_weather() of the host to the clients (game_sv_freemp::CoopSyncWeather).
+local weather_ready, weather_err_logged = false, false
+local weather_tries, weather_try_t = 0, 0 -- COOP: world tick without a player actor: a few spaced attempts, then wait for the host actor (db.actor)
+local function coop_weather_start()
+    if not OnServer() or weather_ready then return end
+    if db.actor == nil then
+        local nowt = time_global()
+        if weather_tries >= 5 or nowt < weather_try_t then return end
+        weather_tries = weather_tries + 1
+        weather_try_t = nowt + 1000
+    end
+    local ok, err = pcall(function()
+        local wm = level_weathers.get_weather_manager()
+        if wm.weather_list == nil then wm:reset() end
+    end)
+    weather_ready = ok
+    coop_log("[coop] weather manager start: " .. tostring(ok) .. " " .. tostring(err))
+end
+local function coop_weather_tick()
+    if not weather_ready then return end
+    local ok, err = pcall(function() level_weathers.get_weather_manager():update() end)
+    if not ok and not weather_err_logged then
+        weather_err_logged = true
+        coop_log("[coop] weather update error: " .. tostring(err))
+    end
+end
+
+-- COOP: surge effects on the CLIENT (step 3a). Only the host ticks surge_manager, so the client never sees the surge effects.
+-- The client already gets the synced weather effect "fx_surge_day_3" (COOP_GAME_EVENT_WFX). Real seconds since the surge start are derived from
+-- the remaining wfx time (wfx_time at start = 2*5*time_factor + 2400, 2400 = last section of fx_surge_day_3.ltx). Same timeline as surge_manager:update (no damage here).
+-- The client never runs _g.start_game_callback, so sound_theme.theme is empty: load it once (sounds failed and aborted the camera effects before this).
+local SURGE_FX, SURGE_LEN, SURGE_END = "fx_surge_day_3", 2400, 206
+local PP_ID, QUAKE_ID = 1, 2
+local cs = { on = false }
+local cs_fail = 0
+local themes_tried = false
+local cs_tag_fail = {} -- COOP: failure budget per tag
+local function cs_try(tag, f, ...)
+    local ok, e = pcall(f, ...)
+    if not ok then
+        cs_fail = cs_fail + 1
+        cs_tag_fail[tag] = (cs_tag_fail[tag] or 0) + 1 -- COOP: budget per tag
+        if cs_tag_fail[tag] <= 2 then coop_log("[coop-surge] client " .. tag .. " failed: " .. tostring(e)) end
+    end
+end
+local function cs_ensure_themes()
+    if themes_tried then return end
+    themes_tried = true
+    local has = false
+    pcall(function() has = sound_theme.theme ~= nil and sound_theme.theme["blowout_rumble"] ~= nil end)
+    if has then return end
+    local ok, e = pcall(sound_theme.load_sound)
+    local has2 = false
+    pcall(function() has2 = sound_theme.theme["blowout_rumble"] ~= nil end)
+end
+-- COOP: cosmetics of the surge on the CLIENT: radio (random pair, host and client may hear different messages - fine), crows at the start,
+-- and the clock the lamp flicker addons (pf-emission-lamps) read: they need surge_manager.started + inited_time (phase 100..200), but the client's manager is never initialised.
+local RADIO_WARN  = { {1, 3, 4}, {5, 6, 7} }   -- ru / ua, as in surge_manager.script
+local RADIO_AFTER = { {1, 2, 4}, {5, 7, 8} }
+local cs_snds = {}
+local function cs_play(path)
+    local s = sound_object(path)
+    s:play(db.actor, 0, sound_object.s2d)
+    cs_snds[#cs_snds + 1] = s -- keep a reference so the sound is not collected while playing
+    if #cs_snds > 6 then table.remove(cs_snds, 1) end
+end
+local function cs_cosmetic_tick(el)
+    local m = surge_manager.get_surge_manager()
+    m.surge_time = m.surge_time or SURGE_END
+    if cs.lamp_sec ~= math.floor(el) then
+        cs.lamp_sec = math.floor(el)
+        local secs = math.floor(el * level.get_time_factor())
+        local d = game.CTime(); d:setHMS(math.floor(secs / 3600), math.floor((secs % 3600) / 60), secs % 60)
+        local base = game.CTime(); base:setHMS(0, 0, 0)
+        local t = game.get_game_time()
+        t:sub(d); t:add(base)
+        m.inited_time = t
+    end
+    if not cs.pair then
+        local lang = math.random(2)
+        cs.pair = { w = RADIO_WARN[lang][math.random(3)], a = RADIO_AFTER[lang][math.random(3)] }
+    end
+    if not cs.crows and not cs.late then
+        cs.crows = true
+        cs_try("crows veryfar", cs_play, "lz_emission_crows\\veryfar") -- COOP: each sound in its own pcall
+        cs_try("crows far", cs_play, "lz_emission_crows\\far")
+    end
+    if not cs.warned and el >= 30 then
+        cs.warned = true
+        if el < 90 then
+            cs_try("radio warn", cs_play, "lz_emission_radio_ru_ua\\barmen_phase_" .. cs.pair.w) -- COOP: own pcall
+        end
+    end
+end
+local function cs_radio_after()
+    if cs.on and cs.pair and not cs.late_skip then
+        cs_play("lz_emission_radio_ru_ua\\barmen_after_" .. cs.pair.a)
+    end
+end
+-- COOP: shelter test on the CLIENT (step 3b-2). The solo test (lz_nm_surge_cover: rays from the camera + protection bar) only runs while surge_manager says started/task_given,
+-- and the client's lz_new_mechanics update chain dies earlier (lz_orders:1350), so we fake the two flags and call its update ourselves, then report the result to the host.
+local function cs_shelter_tick(el)
+    local m = surge_manager.get_surge_manager()
+    if m.covers == nil then m.covers = {}; m.count = 0 end -- COOP: client manager never ran initialize(); no static covers on client
+    m.started = true
+    if el >= 30 then m.task_given = true end
+    if m.task_given and not cs.task_done and not cs.late then -- COOP: client never ran give_surge_hide_task, so no PDA task
+        cs.task_done = true
+        cs_try("hide task", function() task_manager.get_task_manager():give_task("hide_from_surge") end)
+    end
+    if m.task_given and not cs.cover_started then
+        cs.cover_started = true
+        lz_nm_surge_cover.start_search()
+    end
+    local now = time_global()
+    lz_nm_surge_cover.update(now)
+    local safe = lz_nm_surge_cover.actor_in_dynamic_cover() and true or false
+    if cs.cover_sent ~= safe or now >= (cs.cover_next or 0) then
+        cs.cover_sent = safe
+        cs.cover_next = now + 1000
+        level.coop_report_cover(safe)
+    end
+end
+local function coop_surge_cleanup(why)
+    if not cs.on then return end
+    local id = db.actor and db.actor:id()
+    if id then
+        if cs.rumble then pcall(xr_sound.stop_sound_looped, id, "blowout_rumble") end
+        if cs.quake then pcall(xr_sound.stop_sound_looped, id, "surge_earthquake_sound_looped") end
+    end
+    pcall(level.remove_pp_effector, PP_ID)
+    pcall(level.remove_cam_effector, QUAKE_ID)
+    pcall(function()
+        local m = surge_manager.get_surge_manager()
+        m.started = false
+        m.task_given = false
+        m.inited_time = nil -- COOP: client clock for the lamp flicker
+        lz_nm_surge_cover.reset()
+    end)
+    cs = { on = false }
+end
+local function coop_surge_reset()
+    cs = { on = false }
+    pcall(level.remove_pp_effector, PP_ID) -- COOP: leftovers of a surge seen by the previous actor
+    pcall(level.remove_cam_effector, QUAKE_ID)
+    pcall(function()
+        for _, t in pairs(xr_sound.looped_sound or {}) do
+            for _, nm in ipairs({ "blowout_rumble", "surge_earthquake_sound_looped" }) do
+                local sn = t[nm]
+                if sn and type(sn) ~= "string" then pcall(function() sn:stop() end); t[nm] = nil end
+            end
+        end
+    end)
+end
+local function coop_client_surge_tick()
+    if OnServer() or not db.actor then return end
+    local ok, err = pcall(function()
+        local active = level.is_wfx_playing() and level.get_weather() == SURGE_FX
+        if not active then coop_surge_cleanup("weather fx ended") return end
+        local tf = level.get_time_factor()
+        if not tf or tf <= 0 then return end
+        local el = (SURGE_LEN + 10 * tf - level.get_wfx_time()) / tf
+        if el < 0 then el = 0 end
+        if el >= SURGE_END then cs_try("radio after", cs_radio_after); coop_surge_cleanup("surge time over") return end
+        local id = db.actor:id()
+        if not cs.on then
+            cs = { on = true, late = el > 8, sec = -1 }
+            cs_ensure_themes()
+            if cs.late then
+                -- joined in the middle: no one-shot sounds, only the continuous state (like the 'loaded' branch of surge_manager)
+                if el >= 25 then cs.rumble = true; cs_try("late rumble", xr_sound.play_sound_looped, id, "blowout_rumble") end
+                if el >= 65 then cs.pp = true; cs_try("late pp", level.add_pp_effector, "paradox_blow.ppe", PP_ID, true) end
+                if el >= 140 then
+                    cs.quake = true
+                    cs_try("late quake cam", level.add_cam_effector, "camera_effects\\earthquake.anm", QUAKE_ID, true, "")
+                    cs_try("late quake snd", xr_sound.play_sound_looped, id, "surge_earthquake_sound_looped")
+                end
+                cs.s25, cs.s65, cs.s140 = el >= 25, el >= 65, el >= 140
+            end
+        end
+        -- visual effects first, each sound on its own: a missing sound must never cancel the camera effects
+        if not cs.s140 and el >= 140 then
+            cs.s140 = true; cs.quake = true
+            cs_try("140 cam", level.add_cam_effector, "camera_effects\\earthquake.anm", QUAKE_ID, true, "")
+            cs_try("140 snd", xr_sound.play_sound_looped, id, "surge_earthquake_sound_looped")
+        elseif not cs.s65 and el >= 65 then
+            cs.s65 = true; cs.pp = true
+            cs_try("65 pp", level.add_pp_effector, "paradox_beg.ppe", PP_ID, true)
+            cs_try("65 cam", level.add_cam_effector, "camera_effects\\hit_back.anm")
+            cs_try("65 snd", xr_sound.set_sound_play, id, "blowout_wave_2")
+        elseif not cs.s25 and el >= 25 then
+            cs.s25 = true; cs.rumble = true
+            cs_try("25 pp", level.add_pp_effector, "paradox_beg.ppe", PP_ID, true)
+            cs_try("25 cam", level.add_cam_effector, "camera_effects\\head_shot.anm")
+            cs_try("25 snd", xr_sound.set_sound_play, id, "blowout_begin")
+            cs_try("25 rumble", xr_sound.play_sound_looped, id, "blowout_rumble")
+            cs_try("25 vol", xr_sound.set_volume_sound_looped, id, "blowout_rumble", 0.25)
+        end
+        cs_try("cosmetic", cs_cosmetic_tick, el)
+        cs_try("shelter", cs_shelter_tick, el)
+        local sec = math.ceil(el)
+        if sec ~= cs.sec then
+            cs.sec = sec
+            if cs.pp then cs_try("pp factor", level.set_pp_effector_factor, PP_ID, el / 90, 0.1) end
+            if cs.rumble then cs_try("rumble vol", xr_sound.set_volume_sound_looped, id, "no_sound", el / 180) end
+        end
+    end)
+    if not ok then
+        cs_fail = cs_fail + 1
+        if cs_fail <= 8 then coop_log("[coop-surge] client fx error: " .. tostring(err)) end
+    end
+end
+
+-- COOP: registry of ALL player actors known on this machine (the binder runs for remote actors too). Used by the host to hit/kill other players (surge 3b).
+local coop_players = {}
+-- COOP: the player registry for other scripts (the stash manager needs every player's position)
+function players() return coop_players end
+
+-- COOP: surge DAMAGE for REMOTE players (step 3b-1). Host only: the host owns the surge timeline (surge_manager ticks on the host) and may hit/kill other players.
+-- Mirrors surge_manager:update/kill_all_unhided: from 140 s telepathic hits that grow with time, at 185 s one kill pass, for players outside the STATIC covers.
+-- TODO 3b-2: dynamic covers (rays) must be reported by each client; until then a remote player is "protected" only inside a static cover zone.
+local sd = { sec = -1, kill_done = false, logged = 0 }
+local function coop_remote_in_static_cover(m, pos)
+    for _, cover in ipairs(m.covers or {}) do
+        local st = db.storage[cover:id()]
+        local zobj = st and st.object
+        if zobj and zobj:inside(pos) then
+            local allowed = true
+            if cover.condlist then
+                local sect = xr_logic.pick_section_from_condlist(db.actor, nil, cover.condlist)
+                allowed = (sect == "true" or sect == nil)
+            end
+            if allowed then return true end
+        end
+    end
+    return false
+end
+local function coop_surge_damage_tick(my_id)
+    if not OnServer() then return end
+    local ok, err = pcall(function()
+        local m = surge_manager.get_surge_manager()
+        if not m or not m.started then
+            sd.sec = -1; sd.kill_done = false
+            return
+        end
+        local tf = level.get_time_factor()
+        if not tf or tf <= 0 then return end
+        local dsec = math.ceil(game.get_game_time():diffSec(m.inited_time) / tf)
+        if dsec == sd.sec then return end
+        sd.sec = dsec
+        if dsec < 140 then return end
+        if dsec >= 185 then
+            if sd.kill_done then return end
+            sd.kill_done = true
+        end
+        -- COOP: surge fix (M98). The host is never a remote player. my_id is the id of the binder that called us, but db.actor is the CURRENT actor of the host:
+        -- a stale local binder (the dead actor of an earlier life) may call first, then the host was judged like a client without a shelter report (rep=-1) and was hit.
+        local host_id = db.actor and db.actor:id() or my_id
+        for id, o in pairs(coop_players) do
+            if id ~= my_id and id ~= host_id and o and o:alive() then -- COOP: M98 (id ~= host_id)
+                local rep_ok, rep = pcall(level.coop_cover_state, id)
+                if not rep_ok then rep = -1 end
+                local in_static = coop_remote_in_static_cover(m, o:position())
+                local safe = in_static or rep == 1
+                if not safe then
+                    if dsec >= 185 then
+                        o:kill(o)
+                    else
+                        local att = 1 - (185 - dsec) / (185 - 140)
+                        att = att * att * att * 0.3
+                        local h = hit()
+                        h.type = hit.telepatic
+                        h.power = att
+                        h.impulse = 0.0
+                        h.direction = vector():set(0, 0, 1)
+                        h.draftsman = db.actor
+                        o:hit(h)
+                    end
+                end
+            end
+        end
+    end)
+    if not ok then coop_log("[coop-surge] host damage error: " .. tostring(err)) end
+end
+
+-- COOP: fix1 (B3). The engine key (B) of a PASSENGER does nothing in the engine (only the driver starts the engine), but the service addon
+-- (pf_vehicle_service.on_engine_key_press, called from bind_stalker) waits one update and then shows "the car does not start, look under the hood"
+-- for ANY player sitting in the car. A passenger must not get that tip: the wrapper skips the original for him (CCar:coop_is_passenger, new in the DLL
+-- of fix1; with an older DLL the call fails inside pcall and the original runs as before).
+local engkey_done = false
+local function coop_guard_engine_key()
+    if engkey_done then return end
+    local ok, err = pcall(function()
+        local svc = pf_vehicle_service
+        if not svc or not svc.on_engine_key_press then return end
+        local orig = svc.on_engine_key_press
+        svc.on_engine_key_press = function(actor)
+            local pok, passenger = pcall(function()
+                local veh = actor and actor:get_attached_vehicle()
+                local car = veh and veh:get_car()
+                return car and car:coop_is_passenger()
+            end)
+            if pok and passenger then return end
+            return orig(actor)
+        end
+        engkey_done = true
+    end)
+    if engkey_done or not ok then coop_log("[coop] engine key guard (fix1): " .. tostring(ok) .. " " .. tostring(err)) end
+end
+
+function init(obj)
+    coop_install_eq(obj)
+    coop_guard_del_obj()
+    coop_guard_sound() -- COOP: surge fix
+    coop_guard_pda_sounds() -- COOP: sound2 (the PDA sounds of a client)
+    coop_guard_meet() -- COOP: meet1 (look target of the meet scheme)
+    coop_guard_watch() -- COOP: watch after reconnect
+    coop_guard_pda_tabs() -- COOP: PDA tab errors must not crash the client
+    coop_guard_engine_key() -- COOP: fix1 (B3)
+    obj:bind_object(coop_actor_binder(obj))
+end
+
+class "coop_actor_binder" (object_binder)
+
+function coop_actor_binder:__init(obj) super(obj)
+    self.is_local = false
+    self.err_logged = false
+end
+
+function coop_actor_binder:net_spawn(data)
+    if object_binder.net_spawn(self, data) == false then return false end
+    coop_players[self.object:id()] = self.object -- COOP: player registry (3b)
+    return true
+end
+
+-- COOP: the CLIENT never runs _g.start_game_callback (the alife simulator constructor calls it, so only the host runs it). Its first part fills the local tables
+-- monster_classes / stalker_classes / weapon_classes / artefact_classes of _g.script (IsMonster, IsStalker, isWeapon, isArtefact), which stayed EMPTY on the client.
+-- Result: IsMonster() was false for every monster and winter's add_creature fell through to object:cast_Monster(), which crashes in luabind on a monster
+-- (CCustomMonster is not a luabind class) and kills the local actor binder. Here we run only that table-filling head in a sandbox: the first side-effect
+-- call of the function after the tables is printf, which we replace by an abort. Writes to globals (aa, squad_community_by_behaviour) go to the sandbox, not to _G.
+local class_tables_done = false
+local function coop_init_class_tables()
+    if class_tables_done or alife() ~= nil then return end
+    class_tables_done = true
+    local f = _G.start_game_callback
+    if type(f) ~= "function" then coop_log("[coop] class tables: _g.start_game_callback not found"); return end
+    local env = setmetatable({}, { __index = _G })
+    env.printf = function() error("coop_cls_done", 0) end
+    local old_env = getfenv(f)
+    setfenv(f, env)
+    local ok, err = pcall(f)
+    setfenv(f, old_env)
+    local mon, stk = false, false
+    pcall(function() mon = IsMonster(nil, clsid.controller_s) == true; stk = IsStalker(nil, clsid.script_stalker) == true end)
+    coop_log("[coop] client class tables: head ran=" .. tostring(not ok and err == "coop_cls_done") .. " monster=" .. tostring(mon) .. " stalker=" .. tostring(stk) .. (ok and "" or (err == "coop_cls_done" and "" or (" err=" .. tostring(err)))))
+end
+function coop_actor_binder:become_local()
+    self.is_local = true
+    local id = self.object:id()
+    db.storage[id] = {}
+    self.st = db.storage[id]
+    -- COOP: npcmem1 -- on the HOST the memory of the NPC scripts (pstor of db.actor) belongs to the player, not to the body: every new body gets the same table (kept and saved by coop_saves.script)
+    if alife() ~= nil then
+        pcall(function()
+            self.st.pstor = coop_saves.host_pstor()
+            local n = 0
+            for _ in pairs(self.st.pstor) do n = n + 1 end
+            coop_log("[coop] npcmem1: NPC memory table attached to the body " .. tostring(id) .. ", keys=" .. tostring(n))
+        end)
+    end
+    db.add_actor(self.object)
+    coop_log("[coop] local actor bound, id=" .. tostring(id))
+    -- COOP: stash boxes. In solo the "item taken from a box" callback sits on the solo hero, not on the player. Host: run the stash manager; client: tell the host.
+    pcall(function()
+        if alife() ~= nil then
+            self.object:set_callback(callback.take_item_from_box, self.coop_box_take_host, self)
+        else
+            self.object:set_callback(callback.take_item_from_box, self.coop_box_take_client, self)
+        end
+    end)
+    pcall(coop_init_class_tables) -- COOP: client class tables
+    -- COOP: M75a (edit 43). The solo hero binder owns the "item taken" callback, the mp actor had none, so encyclopedia articles never opened in coop. The local player of EVERY machine reports its pickups to coop_enc.script (the encyclopedia is shared by the group).
+    pcall(function() self.object:set_callback(callback.on_item_take, self.coop_item_take, self) end)
+    pcall(function() self.object:set_callback(callback.task_state, self.task_callback, self) end) -- COOP: npcfix3 (news about the task, as in bind_stalker)
+    pcall(function() coop_enc.on_local_actor() end)
+    -- COOP: M22. The solo hero's binder sets callback.key_hold (bind_stalker), the mp actor never had it, so pf_focus_zoom (and other hold handlers) got no hold events.
+    pcall(function()
+        self.object:set_callback(callback.key_hold, function(_, dik)
+            local h = bind_stalker and bind_stalker.actor_binder and bind_stalker.actor_binder.lz_nm_key_hold
+            if h then h(self, dik) end
+        end, self)
+    end)
+    coop_weather_start() -- COOP: M40
+    self.was_dead = false
+    self.watch_pending = true -- COOP: watch after reconnect
+    coop_restore_input("local actor bound") -- COOP: surge fix
+    coop_surge_reset() -- COOP: surge effects (3a)
+    pcall(function() coop_irc.on_coop_enter() end) -- COOP: irc1 (K0): the IRC chat switches to the coop profile (once per coop session)
+end
+
+-- COOP: host only. (1) The stash manager is driven by the player, not by the solo hero (it also runs from bind_stalker while the hero exists; it is throttled and idempotent).
+-- COOP: the solo managers which used to run from the solo hero's actor_binder:update (bind_stalker.script:578-613).
+-- Each piece runs under its own pcall, the first error of every piece is logged once.
+local solo_err_logged = {}
+local solo_t_last = nil
+local solo_surge_inited = false
+local solo_primary_filled = false
+local function solo_step(name, fn)
+    local ok, err = pcall(fn)
+    if not ok and not solo_err_logged[name] then
+        solo_err_logged[name] = true
+        coop_log("[coop-solo] " .. name .. " error: " .. tostring(err))
+    end
+end
+local function coop_solo_managers_tick()
+    local now = time_global()
+    local dt = solo_t_last and (now - solo_t_last) or 0
+    solo_t_last = now
+    solo_step("alife_vertex_guard", function() alife_vertex_guard.update() end)
+    solo_step("travel_func", function() local tf = bind_stalker.travel_func; if tf ~= nil then tf() end end) -- script namespace: bind_stalker.travel_func
+    solo_step("game_stats", function() if db.actor then game_stats.update(dt, db.actor) end end)
+    solo_step("xr_sound", function() if db.actor then xr_sound.update(db.actor:id()) end end)
+    solo_step("psy_antenna", function() if sr_psy_antenna.psy_antenna then sr_psy_antenna.psy_antenna:update(dt) end end)
+    solo_step("xr_s.on_actor_update", function() xr_s.on_actor_update(dt) end)
+    solo_step("pf_player_health_balance", function() pf_player_health_balance.update() end)
+    solo_step("surge_manager", function()
+        local m = surge_manager.get_surge_manager()
+        if not solo_surge_inited then
+            solo_surge_inited = true
+            m:initialize()
+        end
+        if m.levels_respawn and m.levels_respawn[level.name()] then m:respawn_artefacts_and_replace_anomaly_zone() end
+        m:update()
+    end)
+    solo_step("sim_availability", function()
+        simulation_objects.get_sim_obj_registry():update_avaliability(alife():actor())
+    end)
+    solo_step("treasure_manager", function() treasure_manager.get_treasure_manager():update() end)
+    solo_step("pda_primary", function()
+        if not solo_primary_filled then
+            solo_primary_filled = true
+            pda.fill_primary_objects()
+        end
+    end)
+    solo_step("pda_sleep_zones", function() pda.fill_sleep_zones() end)
+    solo_step("pf_anomaly_stream", function() pf_anomaly_stream.update() end)
+    solo_step("pf_dynamic_corpses", function() pf_dynamic_corpses.update() end)
+    solo_step("pf_story_encounter", function() pf_story_encounter.update() end)
+    solo_step("pf_scientist_bunker", function() pf_scientist_bunker.update() end)
+    solo_step("pf_hermann_trade", function() pf_hermann_trade.update(pf_scientist_bunker.resident_id("pf_bunker_hermann")) end)
+    solo_step("pf_yanov_station", function() pf_yanov_station.update() end)
+    solo_step("pf_trapper_hunts", function() pf_trapper_hunts.update() end)
+    solo_step("pf_bunker_access", function() pf_bunker_access.update() end)
+    solo_step("pf_trade_access", function() pf_trade_access.update() end)
+    solo_step("pf_hawaiian_trade", function() pf_hawaiian_trade.update() end)
+end
+
+-- COOP-TEMP-GUIDE (TEMPORARY, worklist G4): lets the orders system (lz_orders) be developed before the guide dialog exists.
+-- lz_orders creates its dropboxes only when pf_guide_dialog_done exists (in solo the guide's first dialog gives it).
+-- ONLY if the switch file userdata\logs\coop_dev_guide_info.txt exists, entity 0 (has_alife_info reads it) gets that info once per run. No file = nothing happens.
+local dev_guide_done = false
+local function coop_dev_guide_switch()
+    if dev_guide_done or alife() == nil then return end
+    dev_guide_done = true
+    local f = io.open(getFS():update_path("$logs$", "coop_dev_guide_info.txt"), "r")
+    if not f then return end
+    f:close()
+    if not has_alife_info("pf_guide_dialog_done") then alife():give_info(0, "pf_guide_dialog_done") end
+    coop_log("[coop] DEV: pf_guide_dialog_done forced (switch file coop_dev_guide_info.txt)")
+end
+
+-- COOP: the solo hero (id 0) no longer goes online (engine: coop_alife_ghost_blocked), so his binder does not run any more. What it did:
+--  (a) the solo managers loop: coop_solo_managers_tick (runs here whenever the hero is NOT online);
+--  (b) in net_spawn: xr_s.on_game_load(), death_manager.init_drop_settings() (called from nowhere else), and in the first update the info portions
+--      global_dialogs / level_changer_icons (has_alife_info reads the A-Life entity 0, so they are given to entity 0 through alife():give_info).
+local host_init_done = false
+local function coop_host_tick()
+    pcall(pf_dynamic_stashes.update)
+    pcall(coop_dev_guide_switch) -- COOP-TEMP-GUIDE: dev switch (off unless the switch file exists)
+    pcall(function() coop_talk.host_tick() end) -- COOP: talk1 (the shared dialog with a story NPC: patches the Guide actions, heartbeat, end conditions)
+    pcall(function() coop_task.host_tick() end) -- COOP: tasks1 (the tasks of the host are common: the changes and the full list go to the clients)
+    local hero_online = true -- if the check fails we assume the hero is online (his own loop runs, ours must not)
+    pcall(function() hero_online = (level.object_by_id(0) ~= nil) end)
+    if not hero_online then pcall(function() coop_sim.ensure() end) end -- COOP: sim hunters: the hero target follows the nearest alive player (host only, hero offline)
+    if not hero_online and not host_init_done and db.actor ~= nil then
+        host_init_done = true
+        solo_step("xr_s_on_game_load", function() xr_s.on_game_load() end)
+        solo_step("init_drop_settings", function() death_manager.init_drop_settings() end)
+        solo_step("hero_infos", function()
+            local a = alife()
+            if not has_alife_info("global_dialogs") then a:give_info(0, "global_dialogs") end
+            if not has_alife_info("level_changer_icons") then a:give_info(0, "level_changer_icons") end
+        end)
+        coop_log("[coop] solo hero is offline: host init done")
+    end
+    if not hero_online and host_init_done then coop_solo_managers_tick() end
+end
+
+-- COOP: called by the engine (game_sv_freemp::Update) about 10 times a second on the HOST, with or without a player actor (the solo hero, who used to
+-- run the world, is offline). Weather and the host tick live here; the binder skips them once this tick has been seen (rollback: coop_ghost_online 1).
+local world_tick_seen, world_err_logged = false, false
+function coop_world_tick()
+    if not world_tick_seen then coop_log("[coop] world tick active (engine driven)") end
+    world_tick_seen = true
+    local ok, err = pcall(function()
+        if alife() == nil then return end
+        local lok, nm = pcall(level.name)
+        if not lok or nm == nil or nm == "" then return end
+        coop_weather_start()
+        coop_weather_tick()
+        coop_host_tick()
+    end)
+    if not ok and not world_err_logged then
+        world_err_logged = true
+        coop_log("[coop] world tick error: " .. tostring(err))
+    end
+end
+
+function coop_actor_binder:coop_box_take_host(box, item)
+    local ok, err = pcall(function() pf_dynamic_stashes.on_take_item_from_box(box, item) end)
+    if not ok then coop_log("[coop] box take (host) error: " .. tostring(err)) end
+end
+
+function coop_actor_binder:coop_box_take_client(box, item)
+    pcall(function() coop_net.send_host("boxtake", box:id() .. "," .. item:id()) end)
+end
+
+-- COOP: M75a (edit 43). Only the ENCYCLOPEDIA part of the solo handler (bind_stalker.actor_binder:on_item_take): the host runs the Cord code, a client tells the host what it picked up (coop_enc.script). Stashes, trade, artefacts, equipment are not wired yet.
+function coop_actor_binder:coop_item_take(obj, previous_owner_id)
+    if not obj then return end
+    local ok, err = pcall(function() coop_enc.on_item_take(obj) end)
+    if not ok and not self.enc_err then self.enc_err = true; coop_log("[coop-enc] item take error: " .. tostring(err)) end
+end
+
+-- COOP: npcfix3 -- the solo hero's binder (bind_stalker.script:509-537) puts the weapon away while the player talks / trades and inside a no-weapon zone. His binder does not run in coop,
+-- so the weapon stayed in the hands during a dialog. Same two flags, same calls, for the LOCAL player of this machine.
+local function coop_weapon_hide_step(self)
+    local ok, err = pcall(function()
+        if self.object:is_talking() then
+            if not self.weapon_hide_in_dialog then self.object:hide_weapon(); self.weapon_hide_in_dialog = true end
+        elseif self.weapon_hide_in_dialog then
+            self.object:restore_weapon(); self.weapon_hide_in_dialog = false
+        end
+        if bind_stalker.check_for_weapon_hide_by_zones() == true then
+            if not self.weapon_hide then self.object:hide_weapon(); self.weapon_hide = true end
+        elseif self.weapon_hide then
+            self.object:restore_weapon(); self.weapon_hide = false
+        end
+    end)
+    if not ok and not self.weapon_err_logged then
+        self.weapon_err_logged = true
+        coop_log("[coop] weapon hide error: " .. tostring(err))
+    end
+end
+
+-- COOP: npcfix3 -- the message about a new / completed task (journal and the screen) and the report of a finished task to Cord's task manager: the same as
+-- bind_stalker.actor_binder:task_callback of the solo hero, for the LOCAL player (db.actor of this machine). Registered in become_local.
+function coop_actor_binder:task_callback(_task, _state)
+    pcall(function() coop_task.host_changed() end) -- COOP: tasks1 (host: the task list changed, send it to the clients at once)
+    local qok, quiet = pcall(function() return coop_task.quiet_now() end)
+    if qok and quiet then return end -- COOP: tasks1 (a task made by the mirror for a late joiner / new body: no news, no counter)
+    local ok, err = pcall(function()
+        if _state ~= task.fail then
+            if _state == task.completed then
+                news_manager.send_task(db.actor, "complete", _task)
+            else
+                news_manager.send_task(db.actor, "new", _task)
+            end
+        end
+        task_manager.task_callback(_task, _state)
+    end)
+    if not ok then
+        coop_log("[coop] task callback error: " .. tostring(err))
+    end
+end
+
+function coop_actor_binder:update(delta)
+    object_binder.update(self, delta)
+    if not self.is_local then
+        local v = level.get_view_entity()
+        if v and v:id() == self.object:id() then self:become_local() end
+        return
+    end
+    if not world_tick_seen then coop_weather_tick() end -- COOP: M40 (the engine world tick does it when active)
+    coop_client_surge_tick() -- COOP: surge effects on the client (3a)
+    coop_weapon_hide_step(self) -- COOP: npcfix3 (weapon away during a dialog / in a no-weapon zone)
+    pcall(function() coop_furn.tick() end) -- COOP: H4 furniture edit sync (furnpose1)
+    pcall(function() coop_talk.client_tick() end) -- COOP: talk1 (loads the script that listens to the shared dialog of the host)
+    pcall(function() coop_task.client_tick() end) -- COOP: tasks1 (a client makes the tasks of the host, with the map marks; the host does nothing here)
+    if alife() == nil then -- COOP: talk3 (a client: the sound queue of the news. xr_sound.update calls the theme callback, it reads db.storage of the actor, a client has none: the callback fails, the queue entry stays and NO later sound plays. We finish the sound ourselves and always free the queue)
+        pcall(function()
+            local aid = self.object:id()
+            local snd = xr_sound.sound_table[aid]
+            if snd ~= nil and not snd:is_playing(aid) then
+                local cok, cerr = pcall(function() snd:callback(aid) end)
+                if not cok and not self.snd_cb_err then
+                    self.snd_cb_err = true
+                    coop_log("[coop-sound] the sound callback of the client failed (ignored, the queue is freed): " .. tostring(cerr))
+                end
+                xr_sound.sound_table[aid] = nil
+            end
+        end)
+    end
+    pcall(function() coop_carsvc.tick() end) -- COOP: svc1 (S1) the service window of a client reads the state of the car from the host
+    local eok, eerr = pcall(function() coop_enc.tick() end) -- COOP: M75a (edit 43), the shared encyclopedia (work is throttled inside)
+    if not eok and not self.enc_tick_err then self.enc_tick_err = true; coop_log("[coop-enc] tick error: " .. tostring(eerr)) end
+    coop_surge_damage_tick(self.object:id()) -- COOP: surge damage for remote players (3b-1)
+    if alife() == nil then -- COOP: orders on a client: the native tasks from the host and the tip of a dropbox (lz_orders.coop_client_update has its own throttle)
+        local ook, oerr = pcall(function() if lz_orders and lz_orders.coop_client_update then lz_orders.coop_client_update() end end)
+        if not ook and not self.orders_err_logged then
+            self.orders_err_logged = true
+            coop_log("[coop] orders client update error: " .. tostring(oerr))
+        end
+    end
+    if alife() == nil then -- COOP: shared radio beacons on a client: the list of the host, the map marks (lz_nm_beacons.coop_client_update has its own throttle)
+        local bok, berr = pcall(function() if lz_nm_beacons and lz_nm_beacons.coop_client_update then lz_nm_beacons.coop_client_update() end end)
+        if not bok and not self.beacons_err_logged then
+            self.beacons_err_logged = true
+            coop_log("[coop] beacons client update error: " .. tostring(berr))
+        end
+    end
+    -- COOP: re-apply the watch visibility to the HUD of this session (needs the new actor to exist; retry until it is accepted)
+    if self.watch_pending then
+        if watch_last == nil or not watch_orig then
+            self.watch_pending = false
+        else
+            local wok, wres = pcall(watch_orig, watch_last)
+            if wok and wres then
+                self.watch_pending = false
+            end
+        end
+    end
+    -- COOP: surge fix. Dead local actor: give the input back so Space (respawn) works.
+    local alive_ok, alive = pcall(function() return self.object:alive() end)
+    if alive_ok and not alive then
+        if not self.was_dead then
+            self.was_dead = true
+            coop_restore_input("actor died")
+        end
+    elseif alive_ok then
+        self.was_dead = false
+    end
+    if alife() ~= nil and not world_tick_seen then coop_host_tick() end -- COOP: host driver (stashes); the engine world tick runs it when active
+    local ok, err = pcall(SendScriptCallback, "update")
+    if not ok and not self.err_logged then
+        self.err_logged = true
+        coop_log("[coop] update callback error: " .. tostring(err))
+    end
+end
+
+function coop_actor_binder:net_destroy()
+    if self.is_local then
+        local editor = rawget(_G, "pf_st_watch_editor")
+        if editor and type(editor.shutdown) == "function" then pcall(editor.shutdown) end
+        local focus = rawget(_G, "pf_focus_zoom")
+        if focus and type(focus.reset) == "function" then pcall(focus.reset) end
+        if db.actor and db.actor:id() == self.object:id() then db.del_actor() end
+        self.is_local = false
+        pcall(function() coop_irc.on_coop_leave() end) -- COOP: irc1 (K0): the local coop actor is gone (a solo game brings the IRC profile back)
+    end
+    coop_players[self.object:id()] = nil -- COOP: player registry (3b)
+    object_binder.net_destroy(self)
+end

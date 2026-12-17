@@ -1,0 +1,3 @@
+; COOP: give the multiplayer actor a (minimal) script binder (DLTX field override)
+![mp_actor]
+script_binding = coop_actor.init

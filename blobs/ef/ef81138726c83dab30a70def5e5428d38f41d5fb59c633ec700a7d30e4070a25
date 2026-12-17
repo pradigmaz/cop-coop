@@ -1,0 +1,141 @@
+-- coop_respawn.script
+-- COOP: respawn2 (respawn1 + random respawn_time). HOST ONLY, Lua only, no engine change.
+-- Installed by coop_sim.ensure() (one line marked "COOP: respawn1" that calls coop_respawn.install()).
+--
+-- Problem 1 (fact, coop_lua.log of 2026-12-04): the school smart terrain prif_sim_12 spawned a mercenary squad every ~1000 game seconds,
+-- 52-135 m from the players. Solo protection in smart_terrain.script, se_smart_terrain:try_respawn:
+--     dist_to_actor = alife():actor().position:distance_to_sqr(self.position)
+--     if dist_to_actor < self.respawn_radius^2 then return end        -- default radius 150 m
+-- In coop alife():actor() is the offline ghost of the solo hero, far away from the map, so this check never triggers.
+-- Fix 1 (respawn1): the same rule for EVERY alive player. It is applied in call_respawn, but only when it is called from try_respawn:
+-- try_respawn has already moved last_respawn_update to "now" before it gets there, so a blocked respawn simply waits for the next
+-- respawn_time interval, exactly like the solo "actor is too close" return. call_respawn from other places (spawn_at_start when the
+-- smart registers) is not touched. The class is patched, so it covers every smart terrain that respawns squads.
+--
+-- Problem 2 (fact, configs\scripts\pripyat_full\smart): 17 respawning smarts have their own respawn_time (86400-345600 s), 4 have none
+-- (prif_sim_4, _12, _16, _19) and fall back to the vanilla default of 1000 game seconds.
+-- Fix 2 (respawn2): a smart that respawns squads and has NO own respawn_time line in its smart_terrain section gets a random interval of
+-- 12..24 game hours (43200..86400 s), re-rolled after every respawn attempt. Smarts with an own respawn_time keep it. Decision of Nikita
+-- 2026-12-04; Kord (chat): the normal respawn time of the mercenaries at the second school is "from 12 to 24 game hours".
+-- Lines in coop_lua.log, prefix [coop-respawn]: installed / blocked (first 80) / rt (first 60 re-rolls).
+
+local installed = false
+local in_try = false
+local blocked = 0
+local logged = 0
+local LOG_LIMIT = 80
+local RT_MIN = 43200   -- 12 game hours, in seconds
+local RT_MAX = 86400   -- 24 game hours, in seconds
+local rolled = 0
+local rt_logged = 0
+local RT_LOG_LIMIT = 60
+
+local function clog(msg)
+    pcall(function()
+        local f = io.open(getFS():update_path("$logs$", "coop_lua.log"), "a")
+        if f then f:write("[coop-respawn] " .. tostring(msg) .. "\n") f:close() end
+    end)
+end
+
+-- nearest ALIVE player to a position: distance and id (nil when there is no alive player)
+local function nearest_player(pos)
+    local ok, list = pcall(function() return coop_actor.players() end)
+    if not ok or list == nil then return nil, nil end
+    local best, best_id = nil, nil
+    for id, o in pairs(list) do
+        local oka, alive = pcall(function() return o:alive() end)
+        if oka and alive then
+            local okd, d = pcall(function() return pos:distance_to(o:position()) end)
+            if okd and d ~= nil and (best == nil or d < best) then best, best_id = d, id end
+        end
+    end
+    return best, best_id
+end
+
+local function blocked_by_player(smart)
+    local pos = smart.position
+    if pos == nil then return false end
+    local radius = tonumber(smart.respawn_radius) or 150
+    local d, id = nearest_player(pos)
+    if d == nil or d >= radius then return false end
+    blocked = blocked + 1
+    if logged < LOG_LIMIT then
+        logged = logged + 1
+        local okn, nm = pcall(function() return smart:name() end)
+        clog(string.format("blocked smart=%s nearest_player=%s d=%.0f radius=%.0f total_blocked=%d",
+            tostring(okn and nm or "?"), tostring(id), d, radius, blocked))
+    end
+    return true
+end
+
+-- true: the smart has its own respawn_time line; false: it has not; nil: cannot tell (then the smart is left alone)
+local function has_own_respawn_time(smart)
+    local ok, res = pcall(function() return smart.ini:line_exist("smart_terrain", "respawn_time") end)
+    if ok and res ~= nil then return res == true end
+    return nil
+end
+
+-- called before the vanilla try_respawn: picks the interval for the NEXT respawn attempt of this smart
+local function roll_respawn_time(smart)
+    if smart.respawn_params == nil then return end
+    if smart.coop_rt_auto == nil then
+        smart.coop_rt_auto = (has_own_respawn_time(smart) == false)
+        smart.coop_rt_rolled = false
+    end
+    if smart.coop_rt_auto ~= true then return end
+    -- no timestamp yet: the vanilla try_respawn is about to set it and to make the first attempt; the interval is rolled on the next call
+    if smart.last_respawn_update == nil then return end
+    if smart.coop_rt_rolled == true and smart.coop_rt_stamp == smart.last_respawn_update then return end
+    local old = smart.respawn_time
+    local rt = math.random(RT_MIN, RT_MAX)
+    smart.respawn_time = rt
+    smart.coop_rt_stamp = smart.last_respawn_update
+    smart.coop_rt_rolled = true
+    rolled = rolled + 1
+    if rt_logged < RT_LOG_LIMIT then
+        rt_logged = rt_logged + 1
+        local okn, nm = pcall(function() return smart:name() end)
+        clog(string.format("rt smart=%s respawn_time %s -> %d s (%.1f game hours)", tostring(okn and nm or "?"), tostring(old), rt, rt / 3600))
+    end
+end
+
+function install()
+    if installed then return end
+    installed = true
+    local ok, err = pcall(function()
+        local cls = smart_terrain.se_smart_terrain
+        if cls == nil then error("class not found: se_smart_terrain", 0) end
+        local o_try = cls.try_respawn
+        local o_call = cls.call_respawn
+        if o_try == nil or o_call == nil then
+            error("method not found: try_respawn=" .. tostring(o_try) .. " call_respawn=" .. tostring(o_call), 0)
+        end
+
+        cls.try_respawn = function(self, ...)
+            pcall(roll_respawn_time, self)
+            local prev = in_try
+            in_try = true
+            local okc, ret = pcall(o_try, self, ...)
+            in_try = prev
+            if not okc then error(ret, 0) end
+            return ret
+        end
+
+        cls.call_respawn = function(self, ...)
+            if in_try then
+                local okb, block = pcall(blocked_by_player, self)
+                if okb and block then return end
+            end
+            return o_call(self, ...)
+        end
+    end)
+    if ok then
+        clog("installed: respawn of smart terrains is blocked when ANY alive player is closer than respawn_radius (solo rule, was measured to the offline hero); smarts without own respawn_time get a random 12..24 game hours")
+    else
+        clog("install FAILED: " .. tostring(err))
+    end
+end
+
+function stats()
+    return string.format("installed=%s blocked=%d rolled=%d", tostring(installed), blocked, rolled)
+end

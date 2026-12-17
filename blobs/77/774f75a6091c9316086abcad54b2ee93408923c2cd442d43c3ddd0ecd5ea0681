@@ -1,0 +1,47 @@
+; COOP: fonts of the nicks above the heads of the other players (coop_render_nametags in Actor.cpp). Fonts are bitmaps of a fixed size,
+; so the size of a nick goes by 1 px steps: 11 fonts, 20 px (100%) .. 10 px (50%). (nametags2; before it were 4 steps.)
+; If this file is not installed, the game uses the font arial_14 for every step.
+
+[coop_nick_s20]:font_condensed
+size = 20
+letter_spacing = 0.3
+
+[coop_nick_s19]:font_condensed
+size = 19
+letter_spacing = 0.28
+
+[coop_nick_s18]:font_condensed
+size = 18
+letter_spacing = 0.26
+
+[coop_nick_s17]:font_condensed
+size = 17
+letter_spacing = 0.24
+
+[coop_nick_s16]:font_condensed
+size = 16
+letter_spacing = 0.22
+
+[coop_nick_s15]:font_condensed
+size = 15
+letter_spacing = 0.2
+
+[coop_nick_s14]:font_condensed
+size = 14
+letter_spacing = 0.18
+
+[coop_nick_s13]:font_condensed
+size = 13
+letter_spacing = 0.16
+
+[coop_nick_s12]:font_condensed
+size = 12
+letter_spacing = 0.14
+
+[coop_nick_s11]:font_condensed
+size = 11
+letter_spacing = 0.12
+
+[coop_nick_s10]:font_condensed
+size = 10
+letter_spacing = 0.1

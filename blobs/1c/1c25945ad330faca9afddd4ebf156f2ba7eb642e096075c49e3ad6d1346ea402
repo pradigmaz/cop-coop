@@ -1,0 +1,127 @@
+-- COOP (furnghost3): small settings of the co-op mod that live in a text file: one line "name=0|1" per setting (userdata\coop_settings.txt).
+-- The console variables of the engine (coop_nametags) are saved in user.ltx by the engine itself; a setting that exists only in Lua is kept here, so it needs no rebuild of xrGame.dll.
+--   furnghost   1/0   show the ghost (half transparent model) of the furniture another player is placing (default 1): read by coop_furn.script, set in coop_options.script
+-- A missing file or a missing line means the default. The file belongs to one machine (every player sets his own). Solo never reads it.
+local FILE = "coop_settings.txt"
+local REFRESH_MS = 1000 -- get_bool re-reads the file at most this often (the options window can change the value while the game runs)
+
+local cache = nil
+local cache_at = nil
+
+local function file_path()
+	return getFS():update_path("$app_data_root$", FILE)
+end
+
+local function load_all()
+	local t = {}
+	local f = io.open(file_path(), "rb")
+	if not f then return t end
+	local s = f:read(4096)
+	f:close()
+	if s then
+		for name, v in string.gmatch(s, "([%w_]+)%s*=%s*([01])") do
+			t[name] = (v == "1")
+		end
+	end
+	return t
+end
+
+local function pick(t, name, default)
+	local v = t[name]
+	if v == nil then return default end
+	return v
+end
+
+-- the value from the file right now (the options window)
+function read_bool(name, default)
+	return pick(load_all(), name, default)
+end
+
+-- the value for game code that asks often: the file is re-read once a second (and when the game clock went back)
+function get_bool(name, default)
+	local now = time_global()
+	if cache == nil or cache_at == nil or now < cache_at or now - cache_at >= REFRESH_MS then
+		cache = load_all()
+		cache_at = now
+	end
+	return pick(cache, name, default)
+end
+
+-- writes the whole file (the other settings are kept); false when the file cannot be written
+function set_bool(name, value)
+	local t = load_all()
+	t[name] = (value == true)
+	local names = {}
+	for k in pairs(t) do names[#names + 1] = k end
+	table.sort(names)
+	local lines = {}
+	for i = 1, #names do lines[i] = names[i] .. "=" .. (t[names[i]] and "1" or "0") end
+	local f = io.open(file_path(), "wb")
+	if not f then return false end
+	f:write(table.concat(lines, "\n") .. "\n")
+	f:close()
+	cache = t
+	cache_at = nil
+	return true
+end
+
+-- COOP: votel1 -- whole numbers (the slider "autosave, minutes"): the file userdata\coop_numbers.txt, one line "name=123". Separate from the 0/1 file above,
+-- so the lines of the two files can never spoil each other. get_int re-reads the file at most once a second, like get_bool.
+local NUM_FILE = "coop_numbers.txt"
+local ncache = nil
+local ncache_at = nil
+
+local function num_path()
+	return getFS():update_path("$app_data_root$", NUM_FILE)
+end
+
+local function load_nums()
+	local t = {}
+	local f = io.open(num_path(), "rb")
+	if not f then return t end
+	local s = f:read(4096)
+	f:close()
+	if s then
+		for name, v in string.gmatch(s, "([%w_]+)%s*=%s*(%-?%d+)") do
+			t[name] = tonumber(v)
+		end
+	end
+	return t
+end
+
+-- the value from the file right now (the options window)
+function read_int(name, default)
+	local v = load_nums()[name]
+	if v == nil then return default end
+	return v
+end
+
+-- the value for game code that asks often
+function get_int(name, default)
+	local now = time_global()
+	if ncache == nil or ncache_at == nil or now < ncache_at or now - ncache_at >= REFRESH_MS then
+		ncache = load_nums()
+		ncache_at = now
+	end
+	local v = ncache[name]
+	if v == nil then return default end
+	return v
+end
+
+-- writes the whole file (the other numbers are kept); false when the file cannot be written
+function set_int(name, value)
+	local t = load_nums()
+	t[name] = math.floor(tonumber(value) or 0)
+	local names = {}
+	for k in pairs(t) do names[#names + 1] = k end
+	table.sort(names)
+	local lines = {}
+	for i = 1, #names do lines[i] = names[i] .. "=" .. tostring(t[names[i]]) end
+	local f = io.open(num_path(), "wb")
+	if not f then return false end
+	f:write(table.concat(lines, "\n") .. "\n")
+	f:close()
+	ncache = t
+	ncache_at = nil
+	return true
+end

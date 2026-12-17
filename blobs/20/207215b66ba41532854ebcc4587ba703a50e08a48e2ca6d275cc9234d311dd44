@@ -1,0 +1,65 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<string_table>
+  <!-- COOP: coop menu (coopui1) -->
+  <string id="pf_fa_coop">
+    <text>КООПЕРАТИВ</text>
+  </string>
+  <string id="pf_fa_coop_title">
+    <text>КООПЕРАТИВ</text>
+  </string>
+  <string id="pf_fa_coop_ip_label">
+    <text>АДРЕС ХОСТА (IP)</text>
+  </string>
+  <string id="pf_fa_coop_nick_label">
+    <text>НИК (НЕОБЯЗАТЕЛЬНО)</text>
+  </string>
+  <string id="pf_fa_coop_host">
+    <text>СОЗДАТЬ</text>
+  </string>
+  <string id="pf_fa_coop_load">
+    <text>ЗАГРУЗИТЬ</text>
+  </string>
+  <string id="pf_fa_coop_delete">
+    <text>УДАЛИТЬ</text>
+  </string>
+  <string id="pf_fa_coop_join">
+    <text>ПОДКЛЮЧИТЬСЯ</text>
+  </string>
+  <string id="pf_fa_coop_hint">
+    <text>Создать: новый мир, вы хост. Загрузить: хост из выбранного сейва. Подключиться: войти к хосту по IP (например, из Radmin VPN). Ник: латиница, цифры, _ - . (до 20 знаков). Если поле ника пустое, ник берётся из имени пользователя Windows.</text>
+  </string>
+  <string id="pf_fa_coop_bad_ip">
+    <text>Введите адрес хоста.</text>
+  </string>
+  <string id="pf_fa_coop_bad_nick">
+    <text>Ник: только латиница, цифры, _ - . и не длиннее 20 знаков. Или оставьте поле пустым.</text>
+  </string>
+  <string id="pf_fa_coop_pick_save">
+    <text>Выберите сейв в списке.</text>
+  </string>
+  <string id="pf_fa_coop_no_saves">
+    <text>Кооперативных сейвов пока нет.</text>
+  </string>
+  <string id="pf_fa_coop_bad_save">
+    <text>Файл сейва повреждён или от другой версии игры.</text>
+  </string>
+  <string id="pf_fa_coop_save_ok">
+    <text>Файл сейва в порядке.</text>
+  </string>
+  <string id="pf_fa_coop_size">
+    <text>Размер</text>
+  </string>
+  <string id="pf_fa_coop_kb">
+    <text>КБ</text>
+  </string>
+  <string id="pf_fa_coop_data_yes">
+    <text>Данные игроков: есть</text>
+  </string>
+  <string id="pf_fa_coop_data_no">
+    <text>Данные игроков: нет</text>
+  </string>
+  <!-- COOP: loadbtn1 -->
+  <string id="pf_fa_coop_load_confirm">
+    <text>Загрузить это сохранение? Все игроки будут отключены, несохранённый прогресс будет потерян. Сохранение:</text>
+  </string>
+</string_table>

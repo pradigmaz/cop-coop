@@ -1,0 +1,88 @@
+<w>
+    <!-- COOP: coop window (coopui2). Background: own texture pf_coop_bg_* (the solo load window with a strip under the header for the IP/nick fields and a taller bottom for the hint). -->
+    <startup_background x="0" y="0" width="1024" height="768" stretch="1">
+        <texture>pf_menu_background_4</texture>
+    </startup_background>
+    <background x="0" y="0" width="1024" height="768">
+        <auto_static x="0" y="0" width="1024" height="732" stretch="1">
+            <texture>pf_coop_bg_4</texture>
+        </auto_static>
+    </background>
+
+    <file_item>
+        <main width="304" height="50"/>
+        <fn width="210" height="50"/>
+        <fd width="82" height="50"/>
+    </file_item>
+
+    <form x="0" y="0" width="1024" height="768">
+        <caption x="218" y="55" width="588" height="44">
+            <text font="ui_font_pf_fa_title" align="l" vert_align="c" r="214" g="210" b="199">pf_fa_coop_title</text>
+        </caption>
+
+        <ip_label x="224" y="108" width="312" height="22">
+            <text font="ui_font_pf_fa_small" align="l" vert_align="c" r="172" g="147" b="78">pf_fa_coop_ip_label</text>
+        </ip_label>
+        <edit x="224" y="130" width="312" height="34">
+            <texture>pf_fa_edit</texture>
+            <text x="12" font="ui_font_pf_fa_body" vert_align="c" r="190" g="184" b="169" align="l"/>
+        </edit>
+        <nick_label x="552" y="108" width="254" height="22">
+            <text font="ui_font_pf_fa_small" align="l" vert_align="c" r="172" g="147" b="78">pf_fa_coop_nick_label</text>
+        </nick_label>
+        <nick_edit x="552" y="130" width="254" height="34">
+            <texture>pf_fa_edit</texture>
+            <text x="12" font="ui_font_pf_fa_body" vert_align="c" r="190" g="184" b="169" align="l"/>
+        </nick_edit>
+
+        <list_frame x="218" y="180" width="318" height="396">
+            <texture/>
+        </list_frame>
+        <list x="224" y="186" width="304" height="384" item_height="50" can_select="1">
+            <font y="0" font="ui_font_pf_fa_body" r="190" g="184" b="169"/>
+        </list>
+
+        <picture x="550" y="180" width="256" height="218" stretch="1">
+            <texture/>
+        </picture>
+        <file_caption x="562" y="414" width="232" height="26">
+            <text font="ui_font_pf_fa_body" align="l" vert_align="c" r="172" g="147" b="78"/>
+        </file_caption>
+        <file_data x="562" y="444" width="232" height="66" complex_mode="1">
+            <text font="ui_font_pf_fa_small" align="l" r="172" g="147" b="78" vert_align="t"/>
+        </file_data>
+        <error x="562" y="514" width="232" height="56" complex_mode="1">
+            <text font="ui_font_pf_fa_small" align="l" vert_align="t" r="197" g="138" b="50"/>
+        </error>
+
+        <btn_host x="218" y="600" width="104" height="36" stretch="1">
+            <texture>pf_fa_button_primary</texture>
+            <text font="ui_font_pf_fa_button" align="c" vert_align="c" r="190" g="184" b="169">pf_fa_coop_host</text>
+            <text_color><e r="206" g="139" b="36"/><h r="232" g="168" b="55"/><t r="214" g="210" b="199"/><d r="91" g="88" b="80"/></text_color>
+        </btn_host>
+        <btn_load x="333" y="600" width="118" height="36" stretch="1">
+            <texture>pf_fa_button</texture>
+            <text font="ui_font_pf_fa_button" align="c" vert_align="c" r="190" g="184" b="169">pf_fa_coop_load</text>
+            <text_color><e r="190" g="184" b="169"/><h r="224" g="168" b="73"/><t r="214" g="210" b="199"/><d r="91" g="88" b="80"/></text_color>
+        </btn_load>
+        <btn_delete x="462" y="600" width="96" height="36" stretch="1">
+            <texture>pf_fa_button</texture>
+            <text font="ui_font_pf_fa_button" align="c" vert_align="c" r="190" g="184" b="169">pf_fa_coop_delete</text>
+            <text_color><e r="190" g="184" b="169"/><h r="224" g="168" b="73"/><t r="214" g="210" b="199"/><d r="91" g="88" b="80"/></text_color>
+        </btn_delete>
+        <btn_join x="569" y="600" width="150" height="36" stretch="1">
+            <texture>pf_fa_button</texture>
+            <text font="ui_font_pf_fa_button" align="c" vert_align="c" r="190" g="184" b="169">pf_fa_coop_join</text>
+            <text_color><e r="190" g="184" b="169"/><h r="224" g="168" b="73"/><t r="214" g="210" b="199"/><d r="91" g="88" b="80"/></text_color>
+        </btn_join>
+        <btn_cancel x="730" y="600" width="76" height="36" stretch="1">
+            <texture>pf_fa_button</texture>
+            <text font="ui_font_pf_fa_button" align="c" vert_align="c" r="190" g="184" b="169">pf_fa_back_plain</text>
+            <text_color><e r="190" g="184" b="169"/><h r="224" g="168" b="73"/><t r="214" g="210" b="199"/><d r="91" g="88" b="80"/></text_color>
+        </btn_cancel>
+
+        <hint x="224" y="640" width="576" height="72" complex_mode="1">
+            <text font="ui_font_pf_fa_body" align="l" vert_align="c" r="190" g="184" b="169">pf_fa_coop_hint</text>
+        </hint>
+    </form>
+</w>

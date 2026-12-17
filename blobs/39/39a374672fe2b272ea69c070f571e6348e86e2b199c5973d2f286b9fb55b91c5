@@ -1,0 +1,68 @@
+; COOP (carfix33): rear passenger seats of the sedans = the front passenger seat (seat_right bone) + offset x,y,z (metres, model space)
+; seat 2 = rear left (behind the driver), seat 3 = rear right. A model without these keys keeps two seats.
+
+![veh_dcp_lada_2101]
+coop_rear_left = -0.75,0,-0.85
+coop_rear_right = 0,0,-0.85
+
+![veh_dcp_gaz24]
+coop_rear_left = -0.9,0,-0.95
+coop_rear_right = -0.05,0,-0.95
+
+![veh_dcp_moskvich_412]
+coop_rear_left = -0.75,0,-0.8
+coop_rear_right = 0,0,-0.8
+
+![veh_dcp_uaz]
+coop_rear_left = -0.9,-0.025,-0.85
+coop_rear_right = 0,-0.025,-0.85
+
+![veh_dcp_mercedes_w123]
+coop_rear_left = -0.8,-0.03,-0.85
+coop_rear_right = 0,-0.03,-0.85
+
+![veh_dcp_lada_2107]
+coop_rear_left = -0.75,0.03,-0.85
+coop_rear_right = 0,0.03,-0.85
+
+![veh_dcp_moskvich_408]
+coop_rear_left = -0.75,-0.01,-0.84
+coop_rear_right = 0,-0.01,-0.84
+
+; COOP (seats2): seats of other vehicles. coop_seat_base = the bone the offsets are counted from (default seat_right; a bus has only the driver seat: seat_left).
+; coop_seat1 = front passenger, coop_seat2 = rear left, coop_seat3 = rear right: dx,dy,dz,yaw_deg (offset in metres in the model space, turn about the vertical axis in degrees, positive = to the right).
+; coop_seat1..coop_seat5 = dx,dy,dz,yaw_deg for the seats 1..5 of a vehicle that is not a sedan (the sedans keep coop_rear_left / coop_rear_right above).
+; coop_seats_any_door = true: a player who enters by ANY door takes the first free of these seats (a van, a bus, an APC); without it only the front door (seat 1) and the rear doors (seats 2, 3) are used.
+; coop_door_<door bone name> = seat ids (for example 2,3): this door leads to the first free of these seats; - means the door is not an entrance; a door without the key leads to the first free seat of the model.
+; Tuned in the game with the console command coop_seat (seats3, 2026-12-05): the offsets are counted from the front passenger seat bone, in the bus from the driver seat bone.
+
+![veh_dcp_uaz_van]
+coop_seats_any_door = true
+coop_door_left_door = 1
+coop_door_right_door = 1
+coop_door_right_door2 = 2,3
+coop_door_back_left_door = -
+coop_door_back_right_door = -
+coop_door_box = -
+coop_seat2 = -1.05,0,-0.7,180
+coop_seat3 = -0.25,0,-0.7,180
+
+![veh_dcp_paz3206]
+coop_seat_base = seat_left
+coop_seats_any_door = true
+coop_seat1 = 1.72,-0.1,-2.35,270
+coop_seat2 = -0.04,-0.1,-2.1,90
+coop_seat3 = 1.72,-0.1,-3.1,270
+coop_seat4 = -0.04,-0.1,-2.85,90
+
+![veh_dcp_brdm_nogun]
+coop_seats_any_door = true
+coop_seat2 = -1,-0.12,-1.65,0
+coop_seat3 = 0.35,-0.12,-1.65,0
+
+![veh_dcp_btr]
+coop_seats_any_door = true
+coop_seat2 = -1.01,-0.02,-0.56,0
+coop_seat3 = 0.1,-0.02,-0.56,0
+coop_seat4 = -0.9,-0.02,-2.33,0
+coop_seat5 = 0,-0.02,-2.33,0

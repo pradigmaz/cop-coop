@@ -1,0 +1,420 @@
+-- coop_tvsync.script (tvsync1)
+-- COOP: shared "now playing" for Kord's online TV (pf_hf_online_tv / pf_hf_tv_playlist). Kord's code is NOT rewritten: it stays the only player on every machine
+-- (libmpv through the console command pf_tv, own playlist file per player). We only wrap three entry points and talk to Kord's own state table.
+--
+-- Facts about Kord's code (read 2026-12-03):
+--  * every machine runs update() every 250 ms: when a tracked TV with own.is_on is within state.range it plays ITS OWN playlist.current(); out of range it stops;
+--  * a track end (libmpv status 4/5) is handled by each machine itself: playlist.next_track(1, true) from ITS OWN list, then start();
+--  * pf_hf_online_tv.show(id, key) builds a context whose action(...) is the only way the window changes playback.
+-- Design (agreed with Nikita 2026-12-03, variant B + time alignment):
+--  * The machine that acts in the TV window (play / start / next / previous / egg / seek / pause / stop) tells the host what plays now ("tvn" kind u).
+--    A machine whose track ended and who started the next one says it too (kind a); a machine that starts a playback nobody announced (the TV was switched on)
+--    says it once (kind s, the host keeps only the first). Host record: np = {seq, origin, status 0/2/3, pos, at, url, name}.
+--  * The host sends the record to every client ("tvnow") and applies it on its own machine. A receiver adds the track to ITS OWN playlist (playlist.add: no
+--    duplicates, becomes current) and, if it plays something else, stops libmpv and lets Kord's update() start the new current track. Nobody far from a TV that
+--    is on starts anything (Kord's rule).
+--  * Alignment: the leader (origin of the record) sends its position every HB_MS; a follower whose position differs by more than DRIFT_MAX seconds seeks;
+--    pause follows the leader; when the host does not hear the leader for a while, the host repeats the record (late joiners, leader out of range).
+--  * A follower whose own track ends while the leader still plays the same track does not advance by itself (the leader's announcement comes within seconds);
+--    when the record is stale (leader gone) any machine advances and announces, as agreed ("the others finish, then anyone starts the next").
+--  * Not shared: volume, quality, shuffle, repeat, order, names, adding / deleting. Each player keeps his own file.
+-- Any number of players: only the host keeps the record, every message carries the origin actor id.
+
+local ENABLED = true
+local TAG_NOW, TAG_N = "tvnow", "tvn"      -- host -> clients / client -> host
+local HB_MS = 8000          -- leader: position report period
+local STALE_MS = 25000      -- a record older than this is not used for alignment and a new 's' replaces it
+local HOST_FORGET_MS = 60000
+local HOST_BACKUP_MS = 10000 -- host repeats the record when the leader was silent this long
+local DRIFT_MAX = 3.0       -- seconds
+local SEEK_LEAD = 0.3
+local SEEK_MIN_MS = 4000
+local TICK_MS = 400
+local MAX_MSG = 800         -- client -> host limit is about 900 characters
+local MIN_GAP_MS = 120      -- host: messages (not heartbeats) of one sender
+
+local S = { st = nil, installed = false, tries = 0, disabled = false, errs = 0 }
+local net = { np = nil, leader = false, hb_next = 0, last_seek = -100000, seen_playing = nil, next_tick = 0, logged_err = false }
+local host = { seq = 0, np = nil, last_from = {}, next_backup = 0 }
+
+local function L(text)
+    pcall(function()
+        local f = io.open(getFS():update_path("$logs$", "coop_lua.log"), "a")
+        if f then f:write(text .. "\n") f:close() end
+    end)
+end
+local function is_host() return alife() ~= nil end
+local function my_id()
+    if db.actor then return db.actor:id() end
+    return -1
+end
+local function command(text) get_console():execute("pf_tv " .. text) end
+local function now() return time_global() end
+
+local function esc(s)
+    return (tostring(s or ""):gsub("[^%w%-_%.~/:]", function(c) return string.format("%%%02X", c:byte()) end))
+end
+local function unesc(s)
+    return (tostring(s or ""):gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+
+-- ---------------------------------------------------------------- Kord's state table (an upvalue of his update())
+local function find_state()
+    local f = pf_hf_online_tv and pf_hf_online_tv.update
+    if type(f) ~= "function" or type(debug) ~= "table" or type(debug.getupvalue) ~= "function" then return nil end
+    for i = 1, 80 do
+        local name, val = debug.getupvalue(f, i)
+        if name == nil then break end
+        if name == "state" and type(val) == "table" and type(val.tvs) == "table" then return val end
+    end
+    return nil
+end
+
+-- ---------------------------------------------------------------- host side
+local function apply_now(m) end -- forward declaration, defined below
+
+local function host_broadcast(np, kind)
+    local t = now()
+    local pos = np.pos
+    if np.status == 2 then pos = pos + (t - np.at) / 1000 end
+    local msg = string.format("%d,%d,%s,%d,%.1f,%s,%s", np.seq, np.origin, kind, np.status, pos, esc(np.url), esc(np.name))
+    coop_net.send(TAG_NOW, msg)
+    if np.origin ~= my_id() then
+        apply_now({ seq = np.seq, origin = np.origin, kind = kind, status = np.status, pos = pos, url = np.url, name = np.name, at = t })
+    end
+end
+
+-- origin: actor id of the sender; the host machine calls it directly for its own announcements
+local function host_handle(origin, kind, seq_known, status, pos, url_in, name_in)
+    local t = now()
+    local np = host.np
+    if kind == "h" then
+        if not np or np.origin ~= origin or np.seq ~= seq_known or status == 0 then return end
+        np.status, np.pos, np.at = status, pos, t
+        host_broadcast(np, "h")
+        return
+    end
+    local url = ""
+    if status ~= 0 then
+        local pl = pf_hf_tv_playlist
+        local u = pl and pl.normalize and pl.normalize(url_in or "")
+        if not u then return end
+        url = u
+        if kind == "s" and np and np.status ~= 0 and (t - np.at) < STALE_MS then
+            -- somebody already announced what plays: tell the late one
+            if np.url ~= url then host_broadcast(np, "h") end
+            return
+        end
+    elseif np == nil then
+        return
+    end
+    host.seq = host.seq + 1
+    if status == 0 then
+        host.np = { seq = host.seq, origin = origin, status = 0, pos = 0, at = t, url = np.url, name = np.name }
+    else
+        host.np = { seq = host.seq, origin = origin, status = status, pos = pos, at = t, url = url, name = tostring(name_in or "") }
+    end
+    host_broadcast(host.np, kind)
+end
+
+local function host_on_n(actor_id, payload)
+    local kind, seq_s, st_s, pos_s, url_e, name_e = string.match(payload or "", "^(%a),(%d+),(%d),([%d%.%-]+),([^,]*),([^,]*)$")
+    if not kind then return end
+    local status = tonumber(st_s)
+    actor_id = tonumber(actor_id)
+    if not actor_id then return end
+    if not (kind == "u" or kind == "a" or kind == "s" or kind == "h") or not (status == 0 or status == 2 or status == 3) then return end
+    local t = now()
+    if kind ~= "h" then
+        local last = host.last_from[actor_id] or -100000
+        if t - last < MIN_GAP_MS then return end
+        host.last_from[actor_id] = t
+    end
+    host_handle(actor_id, kind, tonumber(seq_s), status, tonumber(pos_s) or 0, unesc(url_e), unesc(name_e))
+end
+
+local function host_step(t)
+    local np = host.np
+    if not np then return end
+    if t - np.at > HOST_FORGET_MS then host.np = nil return end
+    if np.status ~= 0 and t >= host.next_backup then
+        host.next_backup = t + HB_MS
+        if t - np.at > HOST_BACKUP_MS then host_broadcast(np, "b") end
+    end
+end
+
+-- ---------------------------------------------------------------- every machine: announce and apply
+local function announce(kind, status, pos, track)
+    local st = S.st
+    if not st then return end
+    local url, name = "", ""
+    if status ~= 0 then
+        track = track or pf_hf_tv_playlist.current()
+        if not track then return end
+        url = track.url
+        name = tostring(track.name or "")
+        if #name > 80 then name = name:sub(1, 80):gsub("[\192-\255][\128-\191]*$", "") end
+    end
+    local seq = (net.np and net.np.seq) or 0
+    local msg = string.format("%s,%d,%d,%.1f,%s,%s", kind, seq, status, pos or 0, esc(url), esc(name))
+    if #msg > MAX_MSG then
+        name = ""
+        msg = string.format("%s,%d,%d,%.1f,%s,%s", kind, seq, status, pos or 0, esc(url), "")
+        if #msg > MAX_MSG then return end
+    end
+    local t = now()
+    net.hb_next = 0
+    if is_host() then
+        host_handle(my_id(), kind, seq, status, pos or 0, url, name)
+        local hn = host.np
+        net.leader = hn ~= nil and hn.origin == my_id() and hn.status ~= 0
+        if hn then net.np = { seq = hn.seq, origin = hn.origin, status = hn.status, pos = hn.pos, at = t, url = hn.url, name = hn.name } end
+    else
+        -- a client becomes the leader only when the host's answer (apply_now, origin = me) arrives; until then the record is a guess
+        net.leader = false
+        net.np = { seq = seq, origin = my_id(), status = status, pos = pos or 0, at = t, url = url, name = name, optimistic = true }
+        coop_net.send_host(TAG_N, msg)
+    end
+end
+
+local function switch_now(st)
+    command("stop")
+    st.running = false
+    st.finished = false
+    st.paused = false
+    st.playing_id = nil
+    st.due = 0
+    st.snapshot = { status = 0, position = 0, duration = 0 }
+end
+
+function apply_now(m)
+    local st = S.st
+    if not st then return end
+    local mine = (m.origin == my_id())
+    net.np = { seq = m.seq, origin = m.origin, status = m.status, pos = m.pos, at = m.at, url = m.url, name = m.name, silent = (m.kind == "b") }
+    if not mine then net.leader = false
+    elseif m.kind ~= "h" and m.kind ~= "b" then net.leader = m.status ~= 0 end
+    if mine or m.status == 0 then return end
+    local pl = pf_hf_tv_playlist
+    local url = pl.normalize(m.url or "")
+    if not url then return end
+    local cur = pl.current()
+    if not cur or cur.url ~= url then
+        local tr, why = pl.add(url, m.name or "")
+        if not tr then return end
+        cur = tr
+    end
+    if st.running and st.playing_id ~= cur.id then
+        switch_now(st)
+    elseif st.finished and m.kind ~= "h" and m.kind ~= "b" then
+        st.finished = false
+        st.due = 0
+    end
+end
+
+local function client_on_now(payload)
+    local seq, origin, kind, status, pos, url_e, name_e = string.match(payload or "", "^(%d+),(%d+),(%a),(%d),([%d%.%-]+),([^,]*),([^,]*)$")
+    if not seq then return end
+    apply_now({ seq = tonumber(seq), origin = tonumber(origin), kind = kind, status = tonumber(status), pos = tonumber(pos) or 0,
+        url = unesc(url_e), name = unesc(name_e), at = now() })
+end
+
+-- ---------------------------------------------------------------- per-tick work
+local function align(t)
+    local np, st = net.np, S.st
+    if not np or np.status == 0 or not st.running or net.leader or np.optimistic then return end
+    if t - np.at > STALE_MS then return end
+    local pl = pf_hf_tv_playlist
+    local cur = pl.current()
+    if not cur or st.playing_id ~= cur.id then return end
+    local url = pl.normalize(np.url or "")
+    if not url or cur.url ~= url then return end
+    local snap = st.snapshot or {}
+    local status = snap.status
+    if status ~= 2 and status ~= 3 then return end
+    local want_paused = (np.status == 3)
+    if want_paused ~= (status == 3) then
+        st.paused = want_paused
+        command("pause " .. (want_paused and "1" or "0"))
+        st.snapshot.status = want_paused and 3 or 2
+        return
+    end
+    local expected = np.pos
+    if np.status == 2 then expected = expected + (t - np.at) / 1000 end
+    local dur = tonumber(snap.duration) or 0
+    if dur > 0 and expected > dur - 2 then return end
+    local drift = (tonumber(snap.position) or 0) - expected
+    if math.abs(drift) > DRIFT_MAX and t - net.last_seek > SEEK_MIN_MS then
+        net.last_seek = t
+        command(string.format("seek %.3f", math.max(0, expected + SEEK_LEAD)))
+    end
+end
+
+local function sync_step(t)
+    local st = S.st
+    -- a playback that nobody announced (the TV was switched on): the first machine says it
+    if st.running and st.playing_id then
+        if st.playing_id ~= net.seen_playing then
+            local snap = st.snapshot or {}
+            if snap.status == 2 then
+                net.seen_playing = st.playing_id
+                local cur = pf_hf_tv_playlist.current()
+                local np = net.np
+                local covered = np and np.status == 2 and cur and pf_hf_tv_playlist.normalize(np.url or "") == cur.url and (t - np.at) < STALE_MS
+                if not covered then announce("s", 2, tonumber(snap.position) or 0) end
+            end
+        end
+    else
+        net.seen_playing = nil
+    end
+    align(t)
+    -- the leader reports its position
+    local np = net.np
+    if net.leader and np and np.origin == my_id() and not np.optimistic and st.running and t >= net.hb_next then
+        local snap = st.snapshot or {}
+        if snap.status == 2 or snap.status == 3 then
+            net.hb_next = t + HB_MS
+            local pos = tonumber(snap.position) or 0
+            local msg = string.format("h,%d,%d,%.1f,,", np.seq, snap.status, pos)
+            np.pos, np.at, np.status = pos, t, snap.status
+            if is_host() then host_handle(my_id(), "h", np.seq, snap.status, pos, "", "") else coop_net.send_host(TAG_N, msg) end
+        end
+    end
+    if is_host() then host_step(t) end
+end
+
+-- ---------------------------------------------------------------- wrappers around Kord's entry points
+local function after_action(action, a, was)
+    local st = S.st
+    if action == "stop" then
+        if was.running then announce("u", 0, 0) end
+        return
+    end
+    if action == "seek" then
+        if st.running and not st.finished then announce("u", st.paused == true and 3 or 2, tonumber(a) or 0) end
+        return
+    end
+    if action == "play" or action == "start" or action == "next" or action == "previous" or action == "egg" then
+        if not st.running or not st.playing_id then return end
+        local fresh = (not was.running) or was.id ~= st.playing_id or action ~= "play"
+        if fresh then
+            announce("u", 2, 0)
+        elseif (st.paused == true) ~= (was.paused == true) then
+            announce("u", st.paused == true and 3 or 2, tonumber(st.snapshot and st.snapshot.position) or 0)
+        end
+        net.seen_playing = st.playing_id
+    end
+end
+
+-- NOTE: a flag stored in a Kord namespace must NOT be called like our own module (coop_tvsync): the namespace falls back to _G, so ns.coop_tvsync would be our module table.
+local function wrap_ui()
+    local ui = ui_pf_hf_tv
+    if type(ui) ~= "table" or type(ui.show) ~= "function" then return false end
+    if ui.coop_tvsync_hooked then return true end
+    local orig = ui.show
+    ui.show = function(ctx, ...)
+        if type(ctx) == "table" and type(ctx.action) == "function" and not ctx.coop_tvsync_hooked then
+            local oa = ctx.action
+            ctx.coop_tvsync_hooked = true
+            ctx.action = function(action, a, b)
+                local st = S.st
+                local was = { running = st and st.running, id = st and st.playing_id, paused = st and st.paused }
+                local r1, r2 = oa(action, a, b)
+                if st then
+                    local ok, err = pcall(after_action, action, a, was)
+                    if not ok and not net.logged_err then
+                        net.logged_err = true
+                        L("[coop-tvsync] after_action error: " .. tostring(err))
+                    end
+                end
+                return r1, r2
+            end
+        end
+        return orig(ctx, ...)
+    end
+    ui.coop_tvsync_hooked = true
+    return true
+end
+
+local function wrap_next()
+    local pl = pf_hf_tv_playlist
+    if type(pl) ~= "table" or type(pl.next_track) ~= "function" then return false end
+    if pl.coop_tvsync_hooked then return true end
+    local orig = pl.next_track
+    pl.next_track = function(direction, automatic)
+        local st = S.st
+        if automatic and st and ENABLED and not S.disabled then
+            local np, t = net.np, now()
+            local cur = pl.current()
+            -- the leader still plays this very track: wait for its announcement instead of advancing on our own list
+            if np and np.status == 2 and np.origin ~= my_id() and not np.optimistic and not np.silent and (t - np.at) < STALE_MS
+                and cur and pl.normalize(np.url or "") == cur.url then
+                return nil
+            end
+            local tr = orig(direction, automatic)
+            local ok, err = pcall(function()
+                if tr then announce("a", 2, 0, tr)
+                elseif net.np and net.np.origin == my_id() then announce("u", 0, 0) end
+            end)
+            if not ok and not net.logged_err then
+                net.logged_err = true
+                L("[coop-tvsync] next_track hook error: " .. tostring(err))
+            end
+            return tr
+        end
+        return orig(direction, automatic)
+    end
+    pl.coop_tvsync_hooked = true
+    return true
+end
+
+local function install_step()
+    S.tries = S.tries + 1
+    if S.tries > 120 then
+        S.installed = true
+        S.disabled = true
+        L("[coop-tvsync] gave up: Kord's TV is not available on this machine")
+        return
+    end
+    if type(pf_hf_online_tv) ~= "table" or type(pf_hf_tv_playlist) ~= "table" or type(ui_pf_hf_tv) ~= "table" or type(coop_net) ~= "table" then return end
+    local st = find_state()
+    if not st then
+        if S.tries == 1 then L("[coop-tvsync] waiting: state table of pf_hf_online_tv not found yet") end
+        return
+    end
+    local pl = pf_hf_tv_playlist
+    if type(pl.normalize) ~= "function" or type(pl.add) ~= "function" or type(pl.current) ~= "function" then return end
+    S.st = st
+    local ok1 = wrap_ui()
+    local ok2 = wrap_next()
+    coop_net.register(TAG_NOW, client_on_now)
+    coop_net.register_client(TAG_N, host_on_n)
+    S.installed = true
+    L(string.format("[coop-tvsync] ready (%s): state=ok ui=%s next=%s", is_host() and "host" or "client", tostring(ok1), tostring(ok2)))
+end
+
+-- called every frame from coop_furnstate.tick(); throttled here
+function tick()
+    if not ENABLED or S.disabled then return end
+    local t = now()
+    if t < net.next_tick then return end
+    net.next_tick = t + TICK_MS
+    if not S.installed then
+        local ok, err = pcall(install_step)
+        if not ok then
+            S.errs = S.errs + 1
+            if S.errs <= 2 then L("[coop-tvsync] install error: " .. tostring(err)) end
+        end
+        return
+    end
+    if not S.st then return end
+    local ok, err = pcall(sync_step, t)
+    if not ok then
+        S.errs = S.errs + 1
+        if S.errs <= 3 then L("[coop-tvsync] tick error: " .. tostring(err)) end
+        if S.errs >= 20 then
+            S.disabled = true
+            L("[coop-tvsync] switched off after 20 errors")
+        end
+    end
+end

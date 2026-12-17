@@ -1,0 +1,21 @@
+[spawn]
+mp_players_rukzak = 1
+device_pda = 1
+helm_respirator = 1, 50
+bandit_brownrain_outfit = 1, 65
+wpn_bm16 = 1, 85
+wpn_pm = 1, 90
+grenade_rgd5 = 2
+ammo_12x70_buck = 40
+ammo_9x18_fmj = 90
+antirad = 1
+medkit = 4
+bandage = 2
+mineral_water = 2
+conserva = 2
+vodka = 2
+bread = 1
+kolbasa = 1
+wpn_knife = 1
+wpn_binoc = 1
+device_torch = 1

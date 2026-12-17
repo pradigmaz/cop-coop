@@ -1,0 +1,285 @@
+-- COOP: talk1 -- a dialog with a story NPC shared by all players (class A of M55). ASCII only.
+-- WHAT IT DOES
+--  * Host: before a dialog with a STORY NPC starts (engine: CActor::RunTalkDialog -> host_gate) every living player must stand within RADIUS metres of the NPC.
+--    If somebody is farther the dialog does not start and EVERY player gets a message with the nicks of those who are too far.
+--  * The players near the NPC at the start are the PARTICIPANTS of this dialog (the list is fixed at the start, it is not recomputed by distance).
+--  * A client that is a participant gets the MIRROR of the talk window (engine, UITalkWnd.cpp, talk2): the same window as the host has, without the choices; input and movement
+--    are blocked, the camera on the NPC, the FOV scale and the blur are the window's own. Every line of the dialog arrives as text. The host talks as in solo.
+--  * The reward of the Guide (the metal detector, section hand_radio) goes to every PARTICIPANT, once. The story actions of the dialog run once for the world.
+--  * Client: F on a story NPC -> "The host must start the dialog".
+-- NET (coop_net tags, host -> clients): talkbegin|<npc id>|<id,id,...>|<host id>, talkhb|<npc id> (every second), talkline|<i_am 0/1>|<speaker>|<text>, talkicon|<caption>\1<text>\1<texture>\1<template> (an iconed line, e.g. "item received"), talkend|<npc id>|<f = fade>, talkmsg|far|<nicks>
+-- Clients that do not see a heartbeat for 8 s leave the listener mode by themselves (engine). Rollback: no coop_talk.script = the host talks to everybody as in the first alpha.
+local RADIUS = 4.0                      -- metres, measured FROM THE NPC
+local STORY_PROFILES = { pf_guide = true } -- specific character ids of the story NPCs (class A). More NPCs are added here.
+
+local session = nil                     -- the dialog in progress on the HOST: { npc_id, parts = {id = nick}, t0, last_hb, fade, radio_done }
+local patched = false
+local orig_give_radio, orig_finish
+local veto_msg_t = -100000
+local f_msg_t = -100000
+
+local function clog(msg)
+    pcall(function()
+        local f = io.open(getFS():update_path("$logs$", "coop_lua.log"), "a")
+        if f then f:write(tostring(msg) .. "\n") f:close() end
+    end)
+end
+
+local function tip(text)
+    pcall(function() news_manager.send_tip(db.actor, text, nil, nil, nil, nil) end)
+end
+
+local function tr(id)
+    local ok, s = pcall(game.translate_string, id)
+    if ok and type(s) == "string" then return s end
+    return id
+end
+
+local function profile_of(obj)
+    local ok, p = pcall(function() return obj:profile_name() end)
+    if ok and type(p) == "string" then return p end
+    return ""
+end
+
+local function is_story_npc(obj)
+    if obj == nil then return false end
+    return STORY_PROFILES[profile_of(obj)] == true
+end
+
+local function is_alive(obj)
+    local ok, a = pcall(function() return obj:alive() end)
+    return ok and (a == true or a == 1)
+end
+
+local function far_text(nicks)
+    return tr("pf_fa_coop_talk_all_needed") .. " " .. tr("pf_fa_coop_talk_far") .. " " .. nicks
+end
+
+-- ================================================================ HOST
+local function end_session(reason)
+    local s = session
+    if not s then return end
+    session = nil
+    coop_net.send("talkend", tostring(s.npc_id) .. "|" .. (s.fade and "f" or ""))
+    clog("[coop-talk] end npc=" .. tostring(s.npc_id) .. " reason=" .. tostring(reason))
+end
+
+-- the rewards of the Guide dialog. The actions of the XML dialog (dialogs_pripyat_full.give_radio / finish_guide_dialog) are looked up by name at every call, so replacing
+-- the fields of the module table is enough (hypothesis, checked by the log line "guide dialog actions wrapped" and by the test).
+local function give_radio_all(first_speaker, second_speaker)
+    local had = false
+    pcall(function() had = db.actor:has_info("pf_guide_radio_received") end)
+    local ok, err = pcall(orig_give_radio, first_speaker, second_speaker) -- the host exactly as in solo (the item and the info portion)
+    if not ok then clog("[coop-talk] original give_radio error: " .. tostring(err)) end
+    local s = session
+    if not s or had or s.radio_done then return end
+    s.radio_done = true
+    local host_id = -1
+    pcall(function() host_id = db.actor:id() end)
+    for id, nick in pairs(s.parts) do
+        if id ~= host_id then
+            local o = level.object_by_id(id)
+            if o ~= nil and is_alive(o) and level.coop_give_item then
+                local gok, given = pcall(level.coop_give_item, id, "hand_radio")
+                clog("[coop-talk] hand_radio -> " .. tostring(nick) .. " (" .. tostring(id) .. "): " .. tostring(gok and given))
+            else
+                clog("[coop-talk] hand_radio NOT given to " .. tostring(nick) .. " (" .. tostring(id) .. "): gone or dead")
+            end
+        end
+    end
+end
+
+local function finish_guide(first_speaker, second_speaker)
+    if session then session.fade = true end -- the clients get the same fade at the end of the dialog
+    return orig_finish(first_speaker, second_speaker)
+end
+
+local function patch_actions()
+    if patched then return end
+    local ok, m = pcall(function() return dialogs_pripyat_full end)
+    if not ok or type(m) ~= "table" or type(m.give_radio) ~= "function" or type(m.finish_guide_dialog) ~= "function" then return end
+    patched = true
+    orig_give_radio = m.give_radio
+    orig_finish = m.finish_guide_dialog
+    m.give_radio = give_radio_all
+    m.finish_guide_dialog = finish_guide
+    clog("[coop-talk] guide dialog actions wrapped")
+end
+
+local function gate(npc_id)
+    if alife() == nil then return 0 end -- a client never gets here (the engine sends clients to client_f)
+    local npc = level.object_by_id(npc_id)
+    if npc == nil or not is_story_npc(npc) then return 0 end -- an ordinary NPC: nothing changes
+    -- the host starts a new dialog, so a session that is still registered is stale (its end message was lost): close it, the clients leave the listener mode
+    if session then end_session("restart") end
+
+    local npos = npc:position()
+    local parts, far, idlist = {}, {}, {}
+    for id, o in pairs(coop_actor.players()) do
+        if is_alive(o) then
+            local nick = tostring(o:name())
+            if o:position():distance_to(npos) > RADIUS then
+                far[#far + 1] = nick
+            else
+                parts[id] = nick
+                idlist[#idlist + 1] = tostring(id)
+            end
+        end
+    end
+
+    if #far > 0 then
+        local now = time_global()
+        if now - veto_msg_t > 3000 then -- F held down must not flood the screens
+            veto_msg_t = now
+            local nicks = table.concat(far, ", ")
+            coop_net.send("talkmsg", "far|" .. nicks)
+            tip(far_text(nicks))
+            clog("[coop-talk] refused, too far: " .. nicks)
+        end
+        return 2
+    end
+
+    local now = time_global()
+    session = { npc_id = npc_id, parts = parts, t0 = now, last_hb = now, fade = false, radio_done = false }
+    local host_id = 0
+    pcall(function() host_id = db.actor:id() end)
+    coop_net.send("talkbegin", tostring(npc_id) .. "|" .. table.concat(idlist, ",") .. "|" .. tostring(host_id))
+    clog("[coop-talk] begin npc=" .. tostring(npc_id) .. " participants=" .. table.concat(idlist, ","))
+    return 1
+end
+
+-- ---- called by the engine on the HOST ----
+function host_gate(npc_id)
+    local ok, res = pcall(gate, npc_id)
+    if not ok then
+        clog("[coop-talk] gate error: " .. tostring(res))
+        return 0 -- on a failure the host talks as in solo
+    end
+    return res
+end
+
+function host_abort(npc_id)
+    pcall(function()
+        if session and session.npc_id == npc_id then end_session("abort") end
+    end)
+end
+
+function host_line(speaker, text, i_am)
+    pcall(function()
+        if session then coop_net.send("talkline", (i_am and "1" or "0") .. "|" .. tostring(speaker) .. "|" .. tostring(text)) end
+    end)
+end
+
+-- an iconed line of the dialog ("item received" with the icon): the engine calls this on the host (UITalkWnd AddIconedMessage), the clients show it in the mirror window
+function host_iconed(caption, text, texture, templ)
+    pcall(function()
+        if session then
+            coop_net.send("talkicon", table.concat({ tostring(caption), tostring(text), tostring(texture), tostring(templ) }, "\1"))
+        end
+    end)
+end
+
+function host_end()
+    pcall(function() end_session("closed") end)
+end
+
+-- every 0.1 s (coop_actor.coop_host_tick)
+function host_tick()
+    patch_actions()
+    local s = session
+    if not s then return end
+    local ok, err = pcall(function()
+        local now = time_global()
+        if now - s.last_hb >= 1000 then
+            s.last_hb = now
+            coop_net.send("talkhb", tostring(s.npc_id))
+        end
+        local npc = level.object_by_id(s.npc_id)
+        if npc == nil or not is_alive(npc) then
+            end_session("npc gone or dead")
+            return
+        end
+        if now - s.t0 > 3000 and db.actor ~= nil and not db.actor:is_talking() then
+            end_session("host is not talking any more")
+        end
+    end)
+    if not ok then clog("[coop-talk] host tick error: " .. tostring(err)) end
+end
+
+-- ================================================================ CLIENT
+-- every frame on a local actor (coop_actor_binder:update); it only makes sure that this script is loaded and its handlers are registered
+function client_tick() end
+
+-- the engine: a client pressed F on an NPC
+function client_f(npc_id)
+    local ok, err = pcall(function()
+        local o = level.object_by_id(npc_id)
+        if o == nil then return end
+        local prof = profile_of(o)
+        local now = time_global()
+        if STORY_PROFILES[prof] == true and now - f_msg_t > 2000 then
+            f_msg_t = now
+            tip(tr("pf_fa_coop_talk_host_only"))
+        end
+    end)
+    if not ok then clog("[coop-talk] client_f error: " .. tostring(err)) end
+end
+
+local function on_begin(payload)
+    if alife() ~= nil then return end
+    local npc, list, host = string.match(payload, "^(%d+)|([^|]*)|?(%d*)$")
+    if not npc then return end
+    local me = nil
+    pcall(function() me = db.actor:id() end)
+    local mine = false
+    for s in string.gmatch(list, "%d+") do
+        if tonumber(s) == me then mine = true end
+    end
+    if not mine then return end
+    local started = false
+    if level.coop_talk_set_host then level.coop_talk_set_host(tonumber(host) or 0) end -- the left portrait of the mirror window = the host's player
+    if level.coop_talk_watch then started = level.coop_talk_watch(tonumber(npc), true) end
+    clog("[coop-talk] listening to npc=" .. tostring(npc) .. ": " .. tostring(started))
+end
+
+local function on_hb(payload)
+    if alife() ~= nil then return end
+    if level.coop_talk_ping then level.coop_talk_ping() end
+end
+
+local function on_line(payload)
+    if alife() ~= nil then return end
+    local who, speaker, text = string.match(payload, "^(%d)|([^|]*)|(.*)$")
+    if not who then return end
+    if level.coop_talk_line then level.coop_talk_line(speaker, text, who == "1") end
+end
+
+local function on_icon(payload)
+    if alife() ~= nil then return end
+    local caption, text, texture, templ = string.match(payload or "", "^([^\1]*)\1([^\1]*)\1([^\1]*)\1([^\1]*)$")
+    if not text then return end
+    if level.coop_talk_iconed then level.coop_talk_iconed(caption, text, texture, templ) end
+end
+
+local function on_end(payload)
+    if alife() ~= nil then return end
+    local was = level.coop_talk_watching and level.coop_talk_watching()
+    if level.coop_talk_watch then level.coop_talk_watch(0, false) end
+    local npc, flag = string.match(payload, "^(%d*)|?(.*)$")
+    if was and flag == "f" then
+        pcall(function() level.add_complex_effector("fade_in_out", 8914) end)
+    end
+end
+
+local function on_msg(payload)
+    if alife() ~= nil then return end
+    local kind, rest = string.match(payload, "^([^|]*)|(.*)$")
+    if kind == "far" and rest then tip(far_text(rest)) end
+end
+
+coop_net.register("talkbegin", on_begin)
+coop_net.register("talkhb", on_hb)
+coop_net.register("talkline", on_line)
+coop_net.register("talkicon", on_icon)
+coop_net.register("talkend", on_end)
+coop_net.register("talkmsg", on_msg)
