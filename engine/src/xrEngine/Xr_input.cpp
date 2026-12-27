@@ -3,6 +3,7 @@
 
 #include "xr_input.h"
 #include "IInputReceiver.h"
+#include <array>
 
 CInput *	pInput	= nullptr;
 IInputReceiver		dummyController;
@@ -17,6 +18,33 @@ float stop_vibration_time				= flt_max;
 #define MOUSEBUFFERSIZE			64
 #define KEYBOARDBUFFERSIZE		64
 #define _KEYDOWN(name,key)		( name[key] & 0x80 )
+
+namespace
+{
+struct KeyEvent
+{
+	u16 scancode;
+	bool pressed;
+};
+
+constexpr size_t KB_QUEUE_CAP = 256;
+std::array<KeyEvent, KB_QUEUE_CAP> s_kbQueue{};
+size_t s_kbHead = 0, s_kbCount = 0;
+bool s_dispatchingKeyboard = false;
+
+void clear_kb_queue()
+{
+	s_kbHead = 0;
+	s_kbCount = 0;
+}
+
+struct KbDispatchGuard
+{
+	bool& f;
+	explicit KbDispatchGuard(bool& flag) : f(flag) { f = true; }
+	~KbDispatchGuard() { f = false; }
+};
+}
 
 
 #define DECLARE_KEY_ENTRY(keyName) { (u8)keyName, xstring(#keyName)},
@@ -141,6 +169,8 @@ CInput::CInput						( BOOL bExclusive, int deviceForInit)
 
 	ZeroMemory							( mouseState,	sizeof(mouseState) );
 	ZeroMemory							( KBState,		sizeof(KBState) );
+	ZeroMemory							( old_KBState,	sizeof(old_KBState) );
+	clear_kb_queue						();
 
 	iCapture	(&dummyController);
 	Debug.set_on_dialog				(&on_error_dialog);
@@ -154,6 +184,7 @@ CInput::CInput						( BOOL bExclusive, int deviceForInit)
 
 CInput::~CInput()
 {
+	clear_kb_queue();
 	if (pGamePad != nullptr)
 		SDL_CloseGamepad(pGamePad);
 
@@ -192,7 +223,17 @@ void CInput::MouseReleased(int button)
 
 void CInput::KeyboardButtonUpdate(SDL_Scancode scancode, bool IsPressed)
 {
-	KBState[scancode] = IsPressed;
+	const int sc = (int)scancode;
+	if (sc < 0 || sc >= COUNT_KB_BUTTONS)
+		return;
+
+	KBState[sc] = IsPressed;
+	if (s_kbCount < KB_QUEUE_CAP)
+	{
+		const size_t tail = (s_kbHead + s_kbCount) % KB_QUEUE_CAP;
+		s_kbQueue[tail] = { static_cast<u16>(sc), IsPressed };
+		++s_kbCount;
+	}
 }
 
 void CInput::GamepadButtonUpdate(int SDLCode, bool IsPressed)
@@ -238,13 +279,43 @@ void CInput::AdaptiveTriggerUpdate(bool IsX, float value)
 
 void CInput::KeyboardUpdate()
 {
-	for (size_t i = 0; i < COUNT_KB_BUTTONS; i++)
+	if (s_dispatchingKeyboard)
+		return;
+	KbDispatchGuard guard(s_dispatchingKeyboard);
+
+	while (s_kbCount > 0)
 	{
-		bool Pressed = !!KBState[i];
+		const KeyEvent ev = s_kbQueue[s_kbHead];
+		s_kbHead = (s_kbHead + 1) % KB_QUEUE_CAP;
+		--s_kbCount;
+
+		if (cbStack.empty())
+			continue;
+
+		if (old_KBState[ev.scancode] != ev.pressed)
+		{
+			old_KBState[ev.scancode] = ev.pressed;
+			if (ev.pressed)
+			{
+				cbStack.back()->IR_OnKeyboardPress((int)ev.scancode);
+			}
+			else
+			{
+				cbStack.back()->IR_OnKeyboardRelease((int)ev.scancode);
+			}
+		}
+	}
+
+	for (size_t i = 0; i < COUNT_KB_BUTTONS; ++i)
+	{
+		if (cbStack.empty())
+			break;
+
 		if (KBState[i] != old_KBState[i])
 		{
+			const bool pressed = !!KBState[i];
 			old_KBState[i] = KBState[i];
-			if (Pressed)
+			if (pressed)
 			{
 				cbStack.back()->IR_OnKeyboardPress((int)i);
 			}
@@ -255,11 +326,14 @@ void CInput::KeyboardUpdate()
 		}
 	}
 
-	for (int i = 0; i < COUNT_KB_BUTTONS; i++)
+	for (int i = 0; i < COUNT_KB_BUTTONS; ++i)
 	{
-		if (KBState[i])
+		if (cbStack.empty())
+			break;
+
+		if (old_KBState[i])
 		{
-			cbStack.back()->IR_OnKeyboardHold((int)i);
+			cbStack.back()->IR_OnKeyboardHold(i);
 		}
 	}
 }
@@ -358,8 +432,8 @@ bool CInput::get_dik_name(int dik, LPSTR dest_str, int dest_sz)
 
 BOOL CInput::iGetAsyncKeyState( int dik )
 {
-	if(dik<COUNT_KB_BUTTONS)
-		return !!KBState[dik];
+	if (dik >= 0 && dik < COUNT_KB_BUTTONS)
+		return !!old_KBState[dik];
 	else
 	if(dik>=MOUSE_1 && dik<=MOUSE_8)
 	{
@@ -378,12 +452,28 @@ BOOL CInput::iGetAsyncBtnState( int btn )
 #pragma warning(disable: 4644)
 void CInput::NoInputUpdate()
 {
+	while (s_kbCount > 0)
+	{
+		const KeyEvent ev = s_kbQueue[s_kbHead];
+		s_kbHead = (s_kbHead + 1) % KB_QUEUE_CAP;
+		--s_kbCount;
+
+		if (old_KBState[ev.scancode] != ev.pressed)
+		{
+			if (!ev.pressed && !cbStack.empty())
+			{
+				cbStack.back()->IR_OnKeyboardRelease((int)ev.scancode);
+			}
+			old_KBState[ev.scancode] = ev.pressed;
+		}
+	}
+
 	for (size_t i = 0; i < COUNT_KB_BUTTONS; i++) 
 	{
 		bool Pressed = !!KBState[i];
 		if (KBState[i] != old_KBState[i])
 		{
-			if (!Pressed) 
+			if (!Pressed && !cbStack.empty()) 
 			{
 				cbStack.back()->IR_OnKeyboardRelease((int)i);
 			}
@@ -505,6 +595,8 @@ void CInput::OnAppActivate		(void)
 
 	ZeroMemory		( mouseState,	sizeof(mouseState) );
 	ZeroMemory		( KBState,		sizeof(KBState) );
+	ZeroMemory		( old_KBState,	sizeof(old_KBState) );
+	clear_kb_queue	();
 }
 
 void CInput::OnAppDeactivate	(void)
@@ -516,6 +608,8 @@ void CInput::OnAppDeactivate	(void)
 
 	ZeroMemory		( mouseState,	sizeof(mouseState) );
 	ZeroMemory		( KBState,		sizeof(KBState) );
+	ZeroMemory		( old_KBState,	sizeof(old_KBState) );
+	clear_kb_queue	();
 }
 
 void CInput::OnFrame()

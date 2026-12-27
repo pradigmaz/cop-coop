@@ -54,8 +54,8 @@ CUIPdaKillMessage* CUIGameLog::AddLogMessage(KillMessageStruct& msg)
 
 void CUIGameLog::AddChatMessage(LPCSTR msg, LPCSTR author)
 {
-	string256 fullLine;
-	xr_strconcat(fullLine, author, " ", msg);
+	string512 fullLine;
+	xr_sprintf(fullLine, sizeof(fullLine), "%s %s", author, msg);
 
 	_TrimRight(fullLine);
 
