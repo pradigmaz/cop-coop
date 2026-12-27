@@ -100,8 +100,7 @@ bool CRenderDevice::on_event	(SDL_Event& Event)
 	case SDL_GAMEPAD_AXIS_LEFTY:
 		break;
 	case SDL_EVENT_KEY_DOWN:
-		if (!Event.key.repeat)
-			pInput->KeyboardButtonUpdate(Event.key.scancode, true);
+		pInput->KeyboardButtonUpdate(Event.key.scancode, true);
 		break;
 	case SDL_EVENT_KEY_UP:
 		pInput->KeyboardButtonUpdate(Event.key.scancode, false);
