@@ -9,6 +9,7 @@
 #include "StdAfx.h"
 #include "alife_switch_manager.h"
 #include "xrServer_Objects_ALife.h"
+#include "xrServer_Objects_ALife_Monsters.h" // COOP: box1
 #include "alife_graph_registry.h"
 #include "alife_object_registry.h"
 #include "alife_schedule_registry.h"
@@ -16,6 +17,7 @@
 #include "xrServer.h"
 #include "ai_space.h"
 #include "level_graph.h"
+#include "Level.h" // COOP: box1
 
 #ifdef DEBUG
 #	include "level.h"
@@ -87,6 +89,26 @@ void CALifeSwitchManager::remove_online(CSE_ALifeDynamicObject *object, bool upd
 			),
 			m_saved_chidren.end()
 		);
+	}
+
+	// COOP: box1 -- an item that a co-op player PUT into a box is only a server entity, it is not in the A-Life registry. Perform_destroy
+	// below would delete it and the box would come back empty (assert "child" in CSE_ALifeInventoryBox::add_offline, M183). Register such items first.
+	if (!IsGameTypeSingle() && (smart_cast<CSE_ALifeInventoryBox*>(object) || (inventory_owner && !smart_cast<CSE_ALifeCreatureActor*>(object))))
+	{
+		const xr_vector<ALife::_OBJECT_ID> coop_children = object->children;
+		for (ALife::_OBJECT_ID coop_id : coop_children)
+		{
+			if (objects().object(coop_id, true))
+				continue;
+			CSE_Abstract* coop_e = server().ID_to_entity(coop_id);
+			CSE_ALifeDynamicObject* coop_item = (coop_e && coop_e->cast_inventory_item()) ? smart_cast<CSE_ALifeDynamicObject*>(coop_e) : nullptr;
+			if (!coop_item || !coop_item->can_save())
+				continue;
+			coop_item->m_bALifeControl = true; // Perform_destroy must not free the memory
+			coop_item->m_bOnline = true;
+			create(static_cast<CSE_ALifeObject*>(coop_item));
+			Msg("* COOP: box1: item [%u][%s] of [%s][%u] registered in A-Life before going offline", (u32)coop_id, coop_item->name_replace(), object->name_replace(), (u32)object->ID);
+		}
 	}
 
 	server().Perform_destroy	(object,net_flags(TRUE,TRUE));

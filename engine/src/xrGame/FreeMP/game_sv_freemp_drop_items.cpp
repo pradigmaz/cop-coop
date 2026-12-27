@@ -132,9 +132,10 @@ void game_sv_freemp::OnDetachPlayersBag(CSE_ActorMP* actor, CSE_Abstract* item)
 		}
 	}
 
-	NET_Packet EventPack;
-	NET_Packet PacketReject;
-	NET_Packet PacketTake;
+	xr_vector<NET_Packet> coop_packets(3); // COOP: hostdeath1 -- 3 x 64 KB on the stack overflowed it when the HOST died (bag dropped from deep inside UpdateCL)
+	NET_Packet& EventPack = coop_packets[0];
+	NET_Packet& PacketReject = coop_packets[1];
+	NET_Packet& PacketTake = coop_packets[2];
 	EventPack.w_begin(M_EVENT_PACK);
 
 	for (auto it = to_transfer.cbegin(); it != to_transfer.cend(); ++it)
@@ -149,8 +150,12 @@ void game_sv_freemp::OnDetachPlayersBag(CSE_ActorMP* actor, CSE_Abstract* item)
 	if (EventPack.B.count > 2)
 		u_EventSend(EventPack);
 
-	for (const auto& el : to_destroy)
-		DestroyGameItem(el);
+	// COOP: hostdeath1 -- destroy from Update() like the bag, not from inside OnDetach (each nested destroy needs ~400 KB of stack)
+	{
+		xrCriticalSectionGuard coop_destroy_guard(SpawnGuard);
+		for (const auto& el : to_destroy)
+			m_coop_bags_to_destroy.push_back(el->ID);
+	}
 
 	for (const auto& el : to_reject)
 		RejectGameItem(el);

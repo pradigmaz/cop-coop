@@ -72,6 +72,8 @@ class CCustomDevice;
 class CNightVisionEffector;
 class CHudAnimatorManager;
 
+bool IsGameTypeSingleCompatible(); // COOP: lean2
+
 class CActor: 
 	public IGame_Actor, 
 	public CEntityAlive, 
@@ -396,6 +398,7 @@ public:
 	CBlend*					m_current_torso_blend;
 	CBlend*					m_coop_steer_blend = nullptr; // COOP: frozen steering clip shown on a remote driver
 	s8						m_coop_steer_dir = 0;
+	u32						m_coop_hands_sync_time = 0; // COOP: hands1
 	u8						m_coop_seat = 0; // COOP: seat in the vehicle (0 = driver or none, 1 = front passenger)
 	u8						CoopSeat() const { return m_coop_seat; }
 	void					coop_EjectDead		(); // COOP (carfix30): a player who dies in a vehicle leaves the seat
@@ -570,7 +573,7 @@ public:
 public:
 	virtual void						g_WeaponBones		(int &L, int &R1, int &R2);
 	virtual void						g_fireParams		(const CHudItem* pHudItem, Fvector& P, Fvector& D);
-	virtual bool						g_stateFire			() {return ! ((mstate_wishful & mcLookout) && !IsGameTypeSingle() );}
+	virtual bool						g_stateFire			() {return ! ((mstate_wishful & mcLookout) && !IsGameTypeSingleCompatible() );} // COOP: lean2 -- full auto stopped while leaning
 
 	virtual BOOL						g_State				(SEntityState& state) const;
 	virtual	float						GetWeaponAccuracy	() const;

@@ -101,7 +101,9 @@ register_client("boxtake", function(actor_id, payload)
     if box and item then
         -- COOP: stats2: the stash found by this client counts for this client (coop_stats compares the world counters before and after)
         pcall(function() coop_stats.ctx_begin(actor_id) end)
+        pf_dynamic_stashes.coop_opener_id = actor_id -- COOP: m73 -- the ambush comes behind this player
         local sok, serr = pcall(pf_dynamic_stashes.on_take_item_from_box, box, item)
+        pf_dynamic_stashes.coop_opener_id = nil
         pcall(function() coop_stats.ctx_end() end)
         if not sok then error(serr, 0) end
     end
@@ -112,7 +114,9 @@ register_client("boxopen", function(actor_id, payload)
     if box then
         -- COOP: stats2: see boxtake
         pcall(function() coop_stats.ctx_begin(actor_id) end)
+        pf_dynamic_stashes.coop_opener_id = actor_id -- COOP: m73 -- the ambush comes behind this player
         local sok, serr = pcall(pf_dynamic_stashes.on_inventory_box_open, box)
+        pf_dynamic_stashes.coop_opener_id = nil
         pcall(function() coop_stats.ctx_end() end)
         if not sok then error(serr, 0) end
     end

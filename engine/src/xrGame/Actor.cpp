@@ -1464,6 +1464,20 @@ void CActor::UpdateCL()
 	PIItem active_item = inventory().ActiveItem();
 	CHudItem* item = active_item != nullptr ? active_item->cast_hud_item() : nullptr;
 
+	// COOP: hands1 -- the copy of another player's inventory on a client drifts (items get their default slots there), then the active slot is empty and
+	// the hands look empty. The server tells once a second what this actor really holds. The extra last byte marks the packet as such a reminder.
+	if (!IsGameTypeSingle() && OnServer() && g_Alive() && active_item && active_item->object().H_Parent() == this &&
+		Device.dwTimeGlobal - m_coop_hands_sync_time > 1000 && inventory().GetActiveSlot() == inventory().GetNextActiveSlot())
+	{
+		m_coop_hands_sync_time = Device.dwTimeGlobal;
+		NET_Packet P;
+		u_EventGen(P, GEG_PLAYER_ITEM2SLOT, ID());
+		P.w_u16(active_item->object().ID());
+		P.w_u16(inventory().GetActiveSlot());
+		P.w_u8(1);
+		u_EventSend(P);
+	}
+
 	u32 ct = Device.dwTimeGlobal;
 	u32 dt = 0;
 	if (_last_update_time != 0)

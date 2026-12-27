@@ -172,10 +172,12 @@ void CPda::OnStateSwitch(u32 state)
         case eShowing:
             SetPending(TRUE);
             if (!PlayHUDMotion("anm_show", EHudMixType::eNoMix, state)) OnAnimationEnd(state);
+            else m_dwMotionEndTm += m_dwMotionEndTm - m_dwMotionStartTm; // COOP: pda4 -- without a HUD the engine takes this motion 2x faster (CalcMotionSpeed), the client plays it at 1x
             break;
         case eHiding:
             SetPending(TRUE);
             if (!PlayHUDMotion("anm_hide", EHudMixType::eMixAll, state)) OnAnimationEnd(state);
+            else m_dwMotionEndTm += m_dwMotionEndTm - m_dwMotionStartTm; // COOP: pda4 -- without a HUD the engine takes this motion 2x faster (CalcMotionSpeed), the client plays it at 1x
             break;
         case eIdle:
             SetPending(FALSE);

@@ -46,7 +46,7 @@ local POS_CHECK_MS = 2500
 local host = { last_dump = nil, dirty = false, last_check = -100000, last_full = -100000, want_full = false, err_logged = false, fields = {}, pos = {}, last_pos_check = -100000 }
 
 local function skip_id(id)
-    return string.find(id, "lz_order", 1, true) ~= nil
+    return id == "hide_from_surge" or string.find(id, "lz_order", 1, true) ~= nil -- COOP: m186, the surge task is personal: every machine makes and titles its own one
 end
 
 -- the record for the clients: the fields of the engine dump + the coordinates of the map target
@@ -183,7 +183,7 @@ end
 local function on_tsk(payload)
     if alife() ~= nil then return end
     local rec = parse(payload or "")
-    if not rec then return end
+    if not rec or skip_id(rec.id) then return end -- COOP: m186
     cli.recs[rec.id] = rec
     cli.got = true
     cli.dirty = true

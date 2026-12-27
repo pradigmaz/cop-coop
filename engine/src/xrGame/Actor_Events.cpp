@@ -244,6 +244,19 @@ void CActor::OnEvent(NET_Packet& P, u16 type)
 			case GEG_PLAYER_ITEM2SLOT:
 			{
 				u16 slot_id = P.r_u16();
+				if (P.r_elapsed() > 0) // COOP: hands1 -- a reminder of the server about the item in the hands, only for the copies of OTHER players
+				{
+					P.r_u8();
+					if (OnServer() || this == Actor() || Obj->H_Parent() != this)
+						break;
+					PIItem coop_old = inventory().ItemFromSlot(slot_id);
+					if (coop_old == iitem)
+						break;
+					if (coop_old)
+						inventory().Ruck(coop_old);
+					inventory().Slot(slot_id, iitem, true, true);
+					break;
+				}
 				inventory().Slot(slot_id, iitem ); 
 			}break;//2
 			case GEG_PLAYER_ITEM2BELT:	 

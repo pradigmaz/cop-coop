@@ -330,6 +330,8 @@ local function coop_surge_cleanup(why)
     end
     pcall(level.remove_pp_effector, PP_ID)
     pcall(level.remove_cam_effector, QUAKE_ID)
+    -- COOP: m186 -- the surge is over for this player: close his own surge task (the client never sets surge_manager.finished, and the host task is not mirrored)
+    pcall(function() if db.actor:get_task("hide_from_surge", true) then db.actor:set_task_state(task.completed, "hide_from_surge") end end)
     pcall(function()
         local m = surge_manager.get_surge_manager()
         m.started = false

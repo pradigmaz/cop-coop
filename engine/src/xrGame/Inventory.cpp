@@ -410,6 +410,7 @@ bool CInventory::Slot(u16 slot_id, PIItem pIItem, bool bNotActivate, bool strict
 			Activate(NO_ACTIVE_SLOT);
 
 		m_slots[pIItem->CurrSlot()].m_pIItem = nullptr;
+		if (!IsGameTypeSingle()) pIItem->object().processing_deactivate(); // COOP: hands2 -- slot-to-slot move: balance the activate below, the 8-bit counter overflowed and crashed
 	}
 
 	if (((m_iActiveSlot==slot_id) ||(m_iActiveSlot==NO_ACTIVE_SLOT) && m_iNextActiveSlot==NO_ACTIVE_SLOT) && (!bNotActivate))

@@ -6676,6 +6676,24 @@ function impl.hint_point_context(tier)
 '@
 $n = $n.Replace("`r`n", "`n")
 Plan-LiteralMulti $files53_5 'pf_dynamic_stashes.script: the detector discovery news goes to every player (edit 53)' '-- COOP: talk14 hintnewsB' $o $n
+
+# --- Edit 63: M73, the stash ambush appears behind the player who searched the stash ---
+$files63 = @((Join-Path $GameDir 'ixr_addons\zz_main\scripts\pf_dynamic_stashes.script'),(Join-Path $GameDir 'gamedata\scripts\pf_dynamic_stashes.script'))
+$o = @'
+function impl.find_ambush_position()
+	local actor_position = db.actor:position()
+	local actor_direction = db.actor:direction()
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+function impl.find_ambush_position()
+	-- COOP: m73 ambush_opener -- the ambush comes from behind the player who searched the stash (coop_net.script sets coop_opener_id), not always behind the host
+	local who = coop_opener_id and level.object_by_id(coop_opener_id) or db.actor
+	local actor_position = who:position()
+	local actor_direction = who:direction()
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $files63 'pf_dynamic_stashes.script: ambush behind the player who searched (edit 63)' '-- COOP: m73 ambush_opener' $o $n
 # ---- Edit 54 (pda_hack_alife): guard alife() == nil on a coop client in lz_pda_hacking.script.
 $files54 = @((Join-Path $GameDir 'ixr_addons\zz_main\scripts\lz_pda_hacking.script'),(Join-Path $GameDir 'gamedata\scripts\lz_pda_hacking.script'))
 

@@ -60,7 +60,11 @@ void CALifeSimulatorBase::unregister_object	(CSE_ALifeDynamicObject *object, boo
 
 	CSE_ALifeInventoryItem				*item = smart_cast<CSE_ALifeInventoryItem*>(object);
 	if (item && item->attached())
-		graph().detach					(*objects().object(item->base()->ID_Parent),item,objects().object(item->base()->ID_Parent)->m_tGraphID,alife_query);
+	{
+		// COOP: box1 -- the parent can be a co-op player, who is not in the registry
+		if (CSE_ALifeDynamicObject* coop_parent = objects().object(item->base()->ID_Parent, true))
+			graph().detach				(*coop_parent,item,coop_parent->m_tGraphID,alife_query);
+	}
 
 	objects().remove					(object->ID);
 	story_objects().remove				(object->m_story_id);

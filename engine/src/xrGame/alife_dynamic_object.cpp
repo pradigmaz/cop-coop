@@ -252,7 +252,12 @@ void CSE_ALifeInventoryBox::add_offline	(const xr_vector<ALife::_OBJECT_ID> &sav
 
 	for (u32 i=0, n=(u32)saved_children.size(); i<n; ++i) {
 		CSE_ALifeDynamicObject	*child = smart_cast<CSE_ALifeDynamicObject*>(ai().alife().objects().object(saved_children[i],true));
-		R_ASSERT				(child);
+		// COOP: box1 -- the same guard as add_offline_impl (M101): a child that is not in the registry is skipped, no assert
+		if (!child)
+		{
+			Msg("! COOP: box add_offline: child [%u] of [%s][%u] is not in the A-Life registry, skipped", (u32)saved_children[i], name_replace(), (u32)ID);
+			continue;
+		}
 		child->m_bOnline		= false;
 
 		CSE_ALifeInventoryItem	*inventory_item = smart_cast<CSE_ALifeInventoryItem*>(child);

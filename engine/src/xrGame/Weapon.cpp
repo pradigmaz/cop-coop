@@ -1177,7 +1177,7 @@ void CWeapon::net_Import(NET_Packet& P)
     {
         const u16 coop_slot = BaseSlot();
         PIItem coop_old = (coop_slot != NO_ACTIVE_SLOT) ? m_pInventory->ItemFromSlot(coop_slot) : nullptr;
-        if (coop_slot != NO_ACTIVE_SLOT && coop_old != this)
+        if (coop_slot != NO_ACTIVE_SLOT && coop_old != this && !m_pInventory->InSlot(this)) // COOP: hands2 -- never pull a weapon out of the slot the server put it in
         {
             if (coop_old) m_pInventory->Ruck(coop_old, true);
             m_pInventory->Slot(coop_slot, this, true, true);

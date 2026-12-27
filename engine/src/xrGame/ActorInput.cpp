@@ -61,7 +61,7 @@ void CActor::IR_OnKeyboardPress(int cmd)
 	{
 	case kWPN_FIRE:
 		{
-			if( (mstate_wishful & mcLookout) && !IsGameTypeSingle() ) return;
+			if( (mstate_wishful & mcLookout) && !IsGameTypeSingleCompatible() ) return; // COOP: lean1 -- vanilla MP forbids fire while leaning, the coop plays by solo rules
 			//-----------------------------
 			if (OnServer())
 			{

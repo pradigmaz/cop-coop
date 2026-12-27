@@ -176,12 +176,16 @@ void CUIPdaSpot::InitControls()
 	Register(m_btn_cancel);
 	AddCallback(m_btn_cancel, BUTTON_CLICKED, CUIWndCallback::void_function(this, &CUIPdaSpot::OnExit));
 
-    // COOP: marks1 -- the toggle sits above the name box, in the column of the cancel button (a copy of that button).
+    // COOP: marks1 -- the toggle sits above the name box (a copy of the cancel button).
     if (!IsGameTypeSingle() && uiXml.NavigateToNode("btn_cancel"))
     {
         m_btn_shared = UIHelper::Create3tButton(uiXml, "btn_cancel", this);
-        m_btn_shared->SetWndPos(Fvector2().set(m_btn_cancel->GetWndPos().x,
-            m_editBox->GetWndPos().y - m_btn_shared->GetHeight() - 2.f));
+        // COOP: marks2 -- a low button in the row of the name caption, right edge = the edit box, so that it does not cross the line under the title
+        m_btn_shared->SetStretchTexture(true);
+        m_btn_shared->SetWidth(100.f); // COOP: marks3 -- SetWndSize left the background of CUI3tButton at 140x28
+        m_btn_shared->SetHeight(17.f);
+        m_btn_shared->SetWndPos(Fvector2().set(m_editBox->GetWndPos().x + m_editBox->GetWidth() - 100.f,
+            m_editBox->GetWndPos().y - 18.f));
         Register(m_btn_shared);
         AddCallback(m_btn_shared, BUTTON_CLICKED, CUIWndCallback::void_function(this, &CUIPdaSpot::OnShared));
         SetShared(false);
