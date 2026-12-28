@@ -274,7 +274,7 @@ bool CUIGameCustom::ShowActorMenu()
 		if (!IsGameTypeSingle())
 		{
 			CActor* coop_a = pIOActor->cast_actor();
-			if (coop_a && coop_a == Actor() && coop_a->g_Alive() && !coop_a->inventory_disabled() && coop_a->HudAnimator() && !coop_a->HudAnimator()->IsActive() && pSettings->section_exist("pf_hoc_backpack_open"))
+			if (coop_a && coop_a == Actor() && coop_a->g_Alive() && !coop_a->Holder() /* COOP: down4 -- no backpack in a car, as in solo */ && !coop_a->inventory_disabled() && coop_a->HudAnimator() && !coop_a->HudAnimator()->IsActive() && pSettings->section_exist("pf_hoc_backpack_open"))
 				coop_a->StartAnimator("pf_hoc_backpack_open");
 		}
 		m_ActorMenu->SetMenuMode	(mmInventory);

@@ -502,6 +502,9 @@ BOOL CActor::net_Spawn		(CSE_Abstract* DC)
 	m_holder_id				= ALife::_OBJECT_ID(-1);
 	m_feel_touch_characters = 0;
 	m_snd_noise			= 0.0f;
+	m_coop_down = m_coop_down_dying = m_coop_down_hands = m_coop_down_anim = m_coop_down_gsent = false; // COOP: down1
+	m_coop_down_gsince = 0;
+	m_coop_down_left = 0.f;
 	m_sndShockEffector	= nullptr;
 /*	m_followers			= nullptr;*/
 	if (m_pPhysicsShell)
@@ -1964,6 +1967,7 @@ void				CActor::OnHitHealthLoss					(float NewHealth)
 void CActor::OnCriticalHitHealthLoss()
 {
 	if (IsGameTypeSingle() || !OnServer()) return;
+	if (CoopTryKnockdown()) return; // COOP: down1
 
 	CObject* pLastHitter = Level().Objects.net_Find(m_iLastHitterID);
 	CObject* pLastHittingWeapon = Level().Objects.net_Find(m_iLastHittingWeaponID);
@@ -2070,6 +2074,7 @@ void				CActor::OnPlayHeadShotParticle (NET_Packet P)
 void				CActor::OnCriticalWoundHealthLoss		() 
 {
 	if (IsGameTypeSingle() || !OnServer()) return;
+	if (CoopTryKnockdown()) return; // COOP: down1
 #ifdef DEBUG
 	Msg("--- %s is bleed out", *cName());
 #endif // #ifdef DEBUG
@@ -2088,6 +2093,7 @@ void				CActor::OnCriticalWoundHealthLoss		()
 void				CActor::OnCriticalRadiationHealthLoss	() 
 {
 	if (IsGameTypeSingle() || !OnServer()) return;
+	if (CoopTryKnockdown()) return; // COOP: down1
 	//-------------------------------
 	Msg("%s killed by radiation", *cName());
 	NET_Packet P;

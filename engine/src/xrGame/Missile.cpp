@@ -576,6 +576,9 @@ void CMissile::Throw()
 	if (!H_Parent()) 
 		return;
 
+	if (!m_fake_missile) // COOP: nothing to throw yet (see CBolt::Throw)
+		return;
+
 	CActor* pActor = H_Parent()->cast_actor();
 
 	if (pActor && pActor == Level().CurrentControlEntity() || Local())

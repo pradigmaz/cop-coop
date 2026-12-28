@@ -58,6 +58,12 @@ local function nick_of(o)
     return "?"
 end
 
+-- COOP: down2 -- is this player knocked down (the engine knows)
+local function is_down(id)
+    local ok, v = pcall(function() return level.coop_is_down(id) end)
+    return ok and v == true
+end
+
 -- the live player we look at (or nil)
 local function target_player()
     if not db.actor or not is_alive(db.actor) then return nil end
@@ -203,6 +209,7 @@ function coop_pmenu_wnd:Click()
     end
     local tid, nick = self.tid, self.nick
     self:Close()
+    if sec == "gear" and is_down(tid) then return end -- COOP: down2 -- no exchange with a knocked down player
     if sec == "money" then
         money_wnd = money_wnd or coop_money_wnd()
         money_wnd:Open(tid, nick)
@@ -553,6 +560,13 @@ function coop_med_wnd:Open(tid, nick)
     self.caption:SetText(tr("coop_pm_med_caption") .. " " .. nick)
     self.prompt:SetText(tr("coop_pm_med_prompt"))
     self.list = collect_meds()
+    if is_down(tid) then -- COOP: down2 -- only a medkit stands a knocked down player up
+        local kits = {}
+        for _, e in ipairs(self.list) do
+            if string.sub(e.section, 1, 6) == "medkit" then kits[#kits + 1] = e end
+        end
+        self.list = kits
+    end
     local a = aspect_x()
     for i = 1, MED_ROWS do
         local r = self.rows[i]
@@ -726,6 +740,14 @@ function on_pheal(actor_id, payload)
     if not parent or parent:id() ~= actor_id then return refuse("item") end
     local sect = item:section()
     if not is_med_section(sect) then return refuse("item") end
+    if is_down(tid) then -- COOP: down2 -- revive: the host stands him up, the medkit of the helper is spent
+        if is_down(actor_id) or string.sub(sect, 1, 6) ~= "medkit" then return refuse("item") end
+        local okr, res = pcall(function() return level.coop_revive(tid) end)
+        if not okr or not res then return refuse("busy") end
+        clog("[coop-pmenu] revive: " .. nick_of(giver) .. " (" .. tostring(actor_id) .. ") -> " .. nick_of(target) .. " (" .. tostring(tid) .. ") with " .. tostring(sect))
+        notify_med_res(actor_id, true, item_id, "ok", nick_of(target))
+        return
+    end
     clog("[coop-pmenu] help: " .. nick_of(giver) .. " (" .. tostring(actor_id) .. ") -> " .. nick_of(target) .. " (" .. tostring(tid) .. ") with " .. tostring(sect) .. " (item " .. tostring(item_id) .. ")")
     if tid == my_id() then
         patient_apply(actor_id, item_id, sect, nick_of(giver))

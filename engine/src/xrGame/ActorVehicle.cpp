@@ -45,6 +45,9 @@ void CActor::attach_Vehicle(CHolderCustom* vehicle)
 	if (!IsGameTypeSingle() && !g_Alive()) // COOP (carfix30): a dead player is never seated again (stale car packet)
 		return;
 
+	if (!IsGameTypeSingle() && m_coop_down) // COOP: down2 -- nor a knocked down one
+		return;
+
 	CCar* car = vehicle->cast_car();
 	if (car == nullptr)
 	{
@@ -130,6 +133,44 @@ void CActor::coop_EjectDead()
 	m_holderID = u16(-1);
 	m_coop_seat = 0;
 	SetCallbacks();
+	SetWeaponHideState(INV_STATE_BLOCK_ALL, false);
+	this->callback(GameObject::eDetachVehicle)(car->lua_game_object());
+}
+
+// COOP: down2 -- a knocked down player is thrown out of the car, about 2 m from his door (runs on EVERY machine)
+void CActor::coop_EjectDowned()
+{
+	if (IsGameTypeSingle() || m_holder == nullptr)
+		return;
+	CCar* car = m_holder->cast_car();
+	if (car == nullptr)
+		return;
+
+	const Fvector out_pos = car->CoopExitPoint(this, 3.1f); // the door is about 1.1 m from the middle of the car
+	car->PPhysicsShell()->SplitterHolderDeactivate();
+	character_physics_support()->movement()->SetPosition(out_pos);
+	if (!character_physics_support()->movement()->ActivateBoxDynamic(0))
+	{
+		character_physics_support()->movement()->CreateCharacter();
+		character_physics_support()->movement()->ActivateBox(0);
+		character_physics_support()->movement()->SetPosition(out_pos);
+	}
+	car->PPhysicsShell()->SplitterHolderActivate();
+
+	if (m_coop_seat != 0)
+		car->CoopDetachPassenger(m_coop_seat);
+	else
+		m_holder->detach_Actor();
+
+	XFORM().c.set(out_pos);
+	character_physics_support()->movement()->SetVelocity(Fvector().set(0.f, 0.f, 0.f));
+	m_holder = nullptr;
+	m_holderID = u16(-1);
+	m_coop_seat = 0;
+	SetCallbacks();
+	IKinematicsAnimated* V = Visual()->dcast_PKinematicsAnimated();
+	V->PlayCycle(m_anims->m_normal.legs_idle);
+	V->PlayCycle(m_anims->m_normal.m_torso_idle);
 	SetWeaponHideState(INV_STATE_BLOCK_ALL, false);
 	this->callback(GameObject::eDetachVehicle)(car->lua_game_object());
 }

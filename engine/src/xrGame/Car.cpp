@@ -631,7 +631,7 @@ Fvector CCar::CoopDeadExitPosition(const CActor* actor) const
 
 // COOP: seatsave1 - the saved position of a seated player must not be inside the car (he died in its collision after a load or a rejoin).
 // His side of the car first, then the other side, then behind it; a direction with static geometry in the way is skipped.
-Fvector CCar::CoopExitPoint(const CActor* actor) const
+Fvector CCar::CoopExitPoint(const CActor* actor, float side_dist) const
 {
 	float seat_x = 0.f;
 	if (const SCoopSeat* coop_ds = CoopSeatOf(actor))
@@ -645,7 +645,7 @@ Fvector CCar::CoopExitPoint(const CActor* actor) const
 	dirs[0].mul(XFORM().i, side);
 	dirs[1].mul(XFORM().i, -side);
 	dirs[2].mul(XFORM().k, -1.f);
-	const float dist[3] = { 2.3f, 2.3f, 4.0f };
+	const float dist[3] = { side_dist, side_dist, 4.0f }; // COOP: down2 -- the distance can be set
 	int pick = 0;
 	for (int i = 0; i < 3; ++i)
 	{

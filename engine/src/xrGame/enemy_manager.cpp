@@ -57,6 +57,8 @@ bool CEnemyManager::is_useful				(const CEntityAlive *entity_alive) const
 	return					(m_object->useful(this,entity_alive));
 }
 
+bool coop_is_downed(const CEntityAlive* entity); // COOP: down2 (Actor.cpp)
+
 bool CEnemyManager::useful					(const CEntityAlive *entity_alive) const
 {
 	PROF_EVENT("CEnemyManager::useful");
@@ -67,6 +69,9 @@ bool CEnemyManager::useful					(const CEntityAlive *entity_alive) const
 #endif // MASTER_GOLD
 
 	if (!entity_alive->g_Alive())
+		return				(false);
+
+	if (coop_is_downed(entity_alive)) // COOP: down2 -- NPC and mutants leave a knocked down player alone
 		return				(false);
 
 	if ((entity_alive->SpatialComponent->spatial.type & STYPE_VISIBLEFORAI) != STYPE_VISIBLEFORAI)
@@ -362,7 +367,7 @@ bool CEnemyManager::need_update				(const bool &only_wounded) const
 	if (!selected())
 		return					(true);
 
-	if (!selected()->g_Alive())
+	if (!selected()->g_Alive() || coop_is_downed(selected())) // COOP: down2
 		return					(true);
 
 	if ( !m_object->is_relation_enemy(selected()) )

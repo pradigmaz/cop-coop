@@ -183,6 +183,7 @@ enum {
 	GEG_COOP_PASSENGER,	// COOP: a player sits down on / leaves the front passenger seat of a car (u16 actor id, u8 1 = sits, 0 = leaves)
 
 	GE_COOP_SET_BODY,	// COOP: rec2 -- the host sets the body of a player from a saved record (7 floats: health, power, radiation, psy, sleepiness, satiety, thirst)
+	GEG_COOP_DOWN,		// COOP: down1 -- knockdown news (u8 0 = up, 1 = down, 2 = give up request; float seconds left)
 
 	GE_FORCEDWORD				= u32(-1)
 };

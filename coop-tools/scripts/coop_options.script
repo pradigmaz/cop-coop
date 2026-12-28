@@ -18,6 +18,9 @@ local cmd_carfov = "coop_car_fov" -- COOP: seats6
 local key_autosave = "autosave_min" -- COOP: votel1
 local cmd_recperiod = "coop_rec_period" -- COOP: votel1
 local key_swapwnd = "swapwnd" -- COOP: swap5: window of the gear exchange: 0 = simple (legacy), 1 = the trade window of the engine (authentic); a line of userdata\coop_numbers.txt
+local cmd_downpp = "coop_down_pp" -- COOP: down4: pulsing picture of a knocked down player (console variable of xrGame.dll, acts at once)
+local cmd_downtime = "coop_down_time" -- COOP: down4: seconds before a knocked down player dies; the slider is in minutes; the host value, taken on world load
+local DOWNTIME_DEFAULT, DOWNTIME_MIN, DOWNTIME_MAX = 5, 1, 30
 local AUTOSAVE_DEFAULT, AUTOSAVE_MAX = 10, 30
 local RECPERIOD_DEFAULT, RECPERIOD_MIN, RECPERIOD_MAX = 30, 10, 90
 
@@ -49,6 +52,19 @@ end
 -- COOP: seats6: the third tick box (console variable of the engine, default on)
 local function carfov_on()
 	return get_console():get_bool(cmd_carfov) == true
+end
+
+-- COOP: down4
+local function downpp_on()
+	local ok, v = pcall(function() return get_console():get_integer(cmd_downpp) end)
+	if not ok or v == nil then return true end
+	return v ~= 0
+end
+
+local function downtime_value()
+	local ok, v = pcall(function() return get_console():get_integer(cmd_downtime) end)
+	if not ok or not v or v <= 0 then return DOWNTIME_DEFAULT end
+	return clamp(v / 60 + 0.5, DOWNTIME_MIN, DOWNTIME_MAX)
 end
 
 -- COOP: votel1: the saved autosave period, minutes (default 10)
@@ -97,6 +113,25 @@ function coop_page:__init(xml) super()
 	self.carfov = xml:InitCheck("carfov:check", row)
 	xml:InitStatic("hint_carfov", row)
 	add_row(row)
+	row = xml:InitStatic("row_text", nil)
+	xml:InitStatic("downpp:label", row) -- COOP: down4
+	self.downpp = xml:InitCheck("downpp:check", row)
+	xml:InitStatic("hint_downpp", row)
+	add_row(row)
+	-- COOP: down4: the slider of the knockdown time (made inside pcall, as the other sliders)
+	local ok3, err3 = pcall(function()
+		local r = xml:InitStatic("row_slider", nil)
+		xml:InitStatic("downtime:label", r)
+		local tb = xml:InitTrackBar("downtime:track", r)
+		tb:SetOptIBounds(DOWNTIME_MIN, DOWNTIME_MAX)
+		xml:InitStatic("hint_downtime", r)
+		self.downtime = tb
+		add_row(r)
+	end)
+	if not ok3 then
+		self.downtime = nil
+		page_log("the knockdown slider could not be made: " .. tostring(err3))
+	end
 	-- COOP: votel1: the two sliders
 	local ok, err = pcall(function()
 		local r = xml:InitStatic("row_slider", nil)
@@ -136,7 +171,9 @@ function coop_page:__init(xml) super()
 	end
 end
 function coop_page:__finalize() end
-function coop_page:SetValues(on_nametags, on_furnghost, on_carfov, autosave_min, rec_period, swapwnd)
+function coop_page:SetValues(on_nametags, on_furnghost, on_carfov, autosave_min, rec_period, swapwnd, on_downpp, downtime_min)
+	self.downpp:SetCheck(on_downpp ~= false) -- COOP: down4 (default on)
+	if self.downtime then self.downtime:SetIValue(clamp(downtime_min, DOWNTIME_MIN, DOWNTIME_MAX)) end -- COOP: down4
 	self.nametags:SetCheck(on_nametags == true)
 	self.furnghost:SetCheck(on_furnghost ~= false) -- COOP: furnghost3 (default on)
 	self.carfov:SetCheck(on_carfov ~= false) -- COOP: seats6 (default on)
@@ -149,6 +186,15 @@ function coop_page:GetNametags()
 end
 function coop_page:GetFurnGhost()
 	return self.furnghost:GetCheck() == true
+end
+function coop_page:GetDownPP() -- COOP: down4
+	return self.downpp:GetCheck() == true
+end
+function coop_page:HasDownTime() -- COOP: down4
+	return self.downtime ~= nil
+end
+function coop_page:GetDownTime() -- COOP: down4
+	return clamp(self.downtime:GetIValue(), DOWNTIME_MIN, DOWNTIME_MAX)
 end
 function coop_page:GetCarFov() -- COOP: seats6
 	return self.carfov:GetCheck() == true
@@ -223,7 +269,7 @@ local function next_tab_position(self)
 end
 
 local function set_all_values(self) -- COOP: votel1 (one place for the five values)
-	self.dlg_coop:SetValues(nametags_on(), furnghost_on(), carfov_on(), autosave_value(), recperiod_value(), swapwnd_value())
+	self.dlg_coop:SetValues(nametags_on(), furnghost_on(), carfov_on(), autosave_value(), recperiod_value(), swapwnd_value(), downpp_on(), downtime_value())
 end
 
 function install()
@@ -271,7 +317,7 @@ function install()
 	local reset = options.OnBtnKeybDefault
 	function options:OnBtnKeybDefault(...)
 		if self.tab:GetActiveId() ~= tab_id then return reset(self, ...) end
-		self.dlg_coop:SetValues(true, true, true, AUTOSAVE_DEFAULT, RECPERIOD_DEFAULT, 0)
+		self.dlg_coop:SetValues(true, true, true, AUTOSAVE_DEFAULT, RECPERIOD_DEFAULT, 0, true, DOWNTIME_DEFAULT)
 	end
 
 	local accept = options.OnBtnAccept
@@ -280,6 +326,8 @@ function install()
 		local console = get_console()
 		console:execute(cmd_nametags .. (self.dlg_coop:GetNametags() and " 1" or " 0"))
 		console:execute(cmd_carfov .. (self.dlg_coop:GetCarFov() and " 1" or " 0")) -- COOP: seats6
+		console:execute(cmd_downpp .. (self.dlg_coop:GetDownPP() and " 1" or " 0")) -- COOP: down4
+		if self.dlg_coop:HasDownTime() then console:execute(cmd_downtime .. " " .. tostring(self.dlg_coop:GetDownTime() * 60)) end -- COOP: down4
 		if self.dlg_coop:HasSliders() then -- COOP: votel1
 			console:execute(cmd_recperiod .. " " .. tostring(self.dlg_coop:GetRecPeriod()))
 			pcall(function() coop_settings.set_int(key_autosave, self.dlg_coop:GetAutosave()) end)

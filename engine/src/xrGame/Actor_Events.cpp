@@ -315,6 +315,35 @@ void CActor::OnEvent(NET_Packet& P, u16 type)
 		{
 			SetfHealth(GetMaxHealth());
 		}break;
+	case GEG_COOP_DOWN: // COOP: down1
+		{
+			const u8 mode = P.r_u8();
+			const float seconds = P.r_float();
+			if (mode == 2)
+			{
+				if (OnServer() && m_coop_down)
+					m_coop_down_left = 0.f;
+			}
+			else if (mode == 3)
+				CoopRevived();
+			else if (mode == 4) // COOP: down4 -- the repeat of the host: state and timer, no chat line
+			{
+				const float total = P.r_float();
+				if (!OnServer())
+				{
+					if (!m_coop_down)
+						CoopSetDown(true, seconds);
+					m_coop_down_left = seconds;
+					m_coop_down_total = total;
+				}
+			}
+			else
+			{
+				CoopSetDown(mode == 1, seconds);
+				if (mode == 1)
+					CoopDownNotify();
+			}
+		}break;
 	case GE_COOP_SET_BODY: // COOP: rec2 -- body values from a saved player record; runs on every machine (on the owner and on every copy of this actor)
 		{
 			float cv[8]; // COOP: rec3 (the 8th value is the bleeding of the record)

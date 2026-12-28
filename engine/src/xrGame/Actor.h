@@ -401,6 +401,31 @@ public:
 	u32						m_coop_hands_sync_time = 0; // COOP: hands1
 	u8						m_coop_seat = 0; // COOP: seat in the vehicle (0 = driver or none, 1 = front passenger)
 	u8						CoopSeat() const { return m_coop_seat; }
+	// COOP: down1 -- knocked down instead of dying. The host decides, every machine keeps the flag.
+	bool					m_coop_down = false;
+	bool					m_coop_down_dying = false;	// host: the time is over, let the normal death happen
+	bool					m_coop_down_hands = false;	// own actor: weapons are hidden because of the knockdown
+	bool					m_coop_down_anim = false;	// a crawl clip is playing on this copy
+	bool					m_coop_down_gsent = false;
+	u32						m_coop_down_gsince = 0;		// own actor: since when G is held
+	float					m_coop_down_left = 0.f;		// seconds until death
+	float					m_coop_down_total = 0.f;
+	u32						m_coop_down_sync = 0;		// COOP: down4 -- host: time of the last repeat of the state
+	EActorCameras			m_coop_down_cam = eacFirstEye;	// own actor: the view to give back after a revive
+	bool					CoopDowned() const { return m_coop_down; }
+	bool					CoopDownDying() const { return m_coop_down_dying; }
+	float					CoopDownLeft() const { return m_coop_down_left; }
+	float					CoopDownTotal() const { return m_coop_down_total; }
+	u32						CoopDownGiveUpSince() const { return m_coop_down_gsince; }
+	bool					CoopTryKnockdown();
+	void					CoopSetDown(bool down, float seconds);
+	void					CoopDownSend(u8 mode, float seconds);
+	void					CoopDownUpdate();
+	void					CoopDownFinish();
+	void					CoopRevived();		// every machine: stand up with 30% of health
+	void					CoopDownRevive();	// host: a partner gave a medkit
+	void					CoopDownNotify();	// chat line for everybody
+	void					coop_EjectDowned();	// a knocked down player leaves the car
 	void					coop_EjectDead		(); // COOP (carfix30): a player who dies in a vehicle leaves the seat
 	float					m_coop_steer_k = 0.f; // COOP: smoothed wheel angle for the hands of a remote driver
 	float					m_coop_steer_dead = 0.f; // COOP: dead zone (carfix24): the value the hands really follow

@@ -1023,7 +1023,7 @@ public:
 	bool CoopAttachPassenger(CGameObject* actor, u8 seat);
 	void CoopDetachPassenger(u8 seat);
 	Fvector CoopDeadExitPosition(const CActor* actor) const; // COOP: carfix30 - where a player who died on a seat is put (outside, on his side)
-	Fvector CoopExitPoint(const CActor* actor) const; // COOP: seatsave1 - a free point beside the car, the saved position of a player who sits in it
+	Fvector CoopExitPoint(const CActor* actor, float side_dist = 2.3f) const; // COOP: seatsave1 - a free point beside the car, the saved position of a player who sits in it
 	u8 CoopTakeEnterSeat() { const u8 s = m_coop_enter_seat; m_coop_enter_seat = 0; return s; }
 	// COOP: "inside" = the player of THIS machine sits in the car (single player: somebody sits in it)
 	bool CoopInside() const;

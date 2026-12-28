@@ -36,8 +36,11 @@ function on_save_state(root)
         -- COOP: corpse2 -- the corpses of the world (dead player bodies with their items), one binary string
         local corpses = ""
         if type(level.coop_corpses_get) == "function" then corpses = level.coop_corpses_get() or "" end
-        if added == 0 and winfos == "" and corpses == "" then return end
-        root.coop_saves = { format = FORMAT, slot = level.coop_rec_slot(), count = added, players = players, world_infos = winfos, corpses = corpses }
+        -- COOP: down5 -- who lies knocked down and for how long still
+        local downs = ""
+        if type(level.coop_down_get) == "function" then downs = level.coop_down_get() or "" end
+        if added == 0 and winfos == "" and corpses == "" and downs == "" then return end
+        root.coop_saves = { format = FORMAT, slot = level.coop_rec_slot(), count = added, players = players, world_infos = winfos, corpses = corpses, downs = downs }
         L("save_state: " .. tostring(added) .. " record(s) put into m_data (refreshed " .. tostring(fresh) .. " online player(s)), slot=" .. tostring(level.coop_rec_slot()) .. ", shared story: " .. tostring(#winfos) .. " bytes")
     end)
     if not ok then L("ERROR in save_state: " .. tostring(err)) end
@@ -55,6 +58,10 @@ function on_load_state(root)
             if type(blob) == "string" and level.coop_rec_put(nick, blob, true) then put = put + 1 else bad = bad + 1 end
         end
         L("load_state: format=" .. tostring(c.format) .. " slot=" .. tostring(c.slot) .. " records put into the store=" .. tostring(put) .. " refused=" .. tostring(bad))
+        -- COOP: down5 -- the knocked down players of the save lie down again when they join
+        if type(level.coop_down_put) == "function" then
+            level.coop_down_put((type(c.downs) == "string") and c.downs or "")
+        end
         -- COOP: worldinfo1 -- the shared story of the world comes back (the players get it when their bodies spawn)
         if type(c.world_infos) == "string" and type(level.coop_world_infos_put) == "function" then
             level.coop_world_infos_put(c.world_infos)

@@ -540,6 +540,9 @@ static luabind::internal_string coop_corpses_get_lua()
 }
 static void coop_corpses_put_lua(const luabind::internal_string& blob) { coop_corpses_put_data(reinterpret_cast<const u8*>(blob.data()), blob.size()); }
 
+extern LPCSTR coop_down_mem_get(); // COOP: down5
+extern void coop_down_mem_put(LPCSTR text);
+
 // COOP: host. Called when a client's message arrives (game_sv_freemp.cpp)
 void coop_deliver_client_lua_message(u16 actor_id, LPCSTR msg)
 {
@@ -893,6 +896,31 @@ static bool coop_med_apply_remote(int actor_id, LPCSTR sect)
 		}
 	}
 	return ok;
+}
+
+// COOP: down2 -- level.coop_is_down(actor_id): is this player knocked down (any machine)
+static CActor* coop_down_actor(int actor_id)
+{
+	if (IsGameTypeSingle() || actor_id < 0 || actor_id > 65535)
+		return nullptr;
+	CObject* obj = Level().Objects.net_Find(static_cast<u16>(actor_id));
+	return (obj && !obj->getDestroy()) ? smart_cast<CActor*>(obj) : nullptr;
+}
+
+static bool coop_is_down(int actor_id)
+{
+	CActor* actor = coop_down_actor(actor_id);
+	return actor && actor->CoopDowned();
+}
+
+// COOP: down2 -- level.coop_revive(actor_id): HOST only, stand a knocked down player up
+static bool coop_revive(int actor_id)
+{
+	CActor* actor = coop_down_actor(actor_id);
+	if (!OnServer() || !actor || !actor->CoopDowned() || !actor->g_Alive())
+		return false;
+	actor->CoopDownRevive();
+	return true;
 }
 
 // COOP: med1 -- level.coop_med_consume(item_id): on the machine of the HELPER (the owner of the item): one use is spent, the item is destroyed when empty. false = no such item in MY inventory.
@@ -2322,6 +2350,8 @@ void CLevel::script_register(lua_State *L)
 		def("coop_med_apply",					coop_med_apply), // COOP: med1
 		def("coop_med_apply_remote",			coop_med_apply_remote), // COOP: med5
 		def("coop_med_consume",				coop_med_consume), // COOP: med1
+		def("coop_is_down",					coop_is_down), // COOP: down2
+		def("coop_revive",					coop_revive), // COOP: down2
 		def("coop_item_to_ruck",				coop_item_to_ruck), // COOP: swap1
 		def("coop_max_carry",					coop_max_carry), // COOP: swap3
 		def("coop_swap_open",					coop_swap_open), // COOP: swap5
@@ -2333,6 +2363,8 @@ void CLevel::script_register(lua_State *L)
 		def("coop_world_infos_put",				coop_world_infos_put_lua), // COOP: worldinfo1
 		def("coop_corpses_get",					coop_corpses_get_lua), // COOP: corpse2
 		def("coop_corpses_put",					coop_corpses_put_lua), // COOP: corpse2
+		def("coop_down_get",						coop_down_mem_get), // COOP: down5
+		def("coop_down_put",						coop_down_mem_put), // COOP: down5
 
 		def("environment",						environment),
 		

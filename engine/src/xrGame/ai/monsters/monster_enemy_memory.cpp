@@ -131,8 +131,11 @@ void CMonsterEnemyMemory::update()
 	}
 }
 
+bool coop_is_downed(const CEntityAlive* entity); // COOP: down2 (Actor.cpp)
+
 void CMonsterEnemyMemory::add_enemy(const CEntityAlive *enemy)
 {
+	if (coop_is_downed(enemy)) return; // COOP: down2
 	SMonsterEnemy enemy_info;
 	enemy_info.position = enemy->Position();
 	enemy_info.vertex   = enemy->ai_location().level_vertex_id();
@@ -151,6 +154,7 @@ void CMonsterEnemyMemory::add_enemy(const CEntityAlive *enemy)
 
 void CMonsterEnemyMemory::add_enemy(const CEntityAlive *enemy, const Fvector &pos, u32 vertex, u32 time)
 {
+	if (coop_is_downed(enemy)) return; // COOP: down2
 	SMonsterEnemy enemy_info;
 	enemy_info.position = pos;
 	enemy_info.vertex   = vertex;
@@ -180,6 +184,7 @@ void CMonsterEnemyMemory::remove_non_actual()
 		// проверить условия удаления
 		if ( !it->first									|| 
 			 !it->first->g_Alive()						|| 
+			 coop_is_downed(it->first)					|| // COOP: down2
 			 it->first->getDestroy()					||
 			 (it->second.time + time_memory < cur_time) ||
 			 (it->first->g_Team() == monster->g_Team()) ||

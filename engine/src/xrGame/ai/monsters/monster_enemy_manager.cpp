@@ -32,6 +32,8 @@ void CMonsterEnemyManager::init_external(CBaseMonster *M)
 }
 
 
+bool coop_is_downed(const CEntityAlive* entity); // COOP: down2 (Actor.cpp)
+
 void CMonsterEnemyManager::update()
 {
 
@@ -41,7 +43,7 @@ void CMonsterEnemyManager::update()
 	}
 	if (forced) {
 		// проверить валидность force-объекта
-		if (!enemy || enemy->getDestroy() || !enemy->g_Alive()) {
+		if (!enemy || enemy->getDestroy() || !enemy->g_Alive() || coop_is_downed(enemy)) { // COOP: down2
 			enemy = 0;
 			return;
 		}
@@ -263,7 +265,7 @@ bool CMonsterEnemyManager::is_faced(const CEntityAlive *object0, const CEntityAl
 
 bool CMonsterEnemyManager::is_enemy(const CEntityAlive *obj) 
 {
-	return ((monster->g_Team() != obj->g_Team()) && monster->is_relation_enemy(obj) && obj->g_Alive());
+	return ((monster->g_Team() != obj->g_Team()) && monster->is_relation_enemy(obj) && obj->g_Alive() && !coop_is_downed(obj)); // COOP: down2
 }
 
 const Fvector&   CMonsterEnemyManager::get_enemy_position () 

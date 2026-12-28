@@ -11,6 +11,7 @@
 #include "../Include/xrRender/Kinematics.h"
 #include "object_broker.h"
 #include "ActorHelmet.h"
+#include "Actor.h" // COOP: down1
 
 #define MAX_HEALTH 1.0f
 #define MIN_HEALTH -0.01f
@@ -307,7 +308,13 @@ void CEntityCondition::UpdateCondition()
 
 	UpdateEntityMorale			();
 
-	if(Device.fTimeGlobal>m_fInvulnerableTime)
+	// COOP: down1 -- a knocked down actor keeps a little health until the time is over; a finished one ends at zero
+	CActor* coop_actor = m_object->cast_actor();
+	if (coop_actor && coop_actor->CoopDowned())
+		SetHealth(0.05f);
+	else if (coop_actor && coop_actor->CoopDownDying())
+		SetHealth(0.f);
+	else if(Device.fTimeGlobal>m_fInvulnerableTime)
 	{
 		float curr_health			= GetHealth();
 		if(curr_health>m_fKillHitTreshold && curr_health+m_fDeltaHealth<0)

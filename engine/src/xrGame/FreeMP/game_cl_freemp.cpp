@@ -376,12 +376,14 @@ LPCSTR game_cl_freemp::GetGameScore(string32& score_dest)
 
 // COOP: nicktags1. Nicks above the heads of the other players (function in Actor.cpp).
 void coop_render_nametags();
+void coop_render_down(); // COOP: down1
 
 void game_cl_freemp::OnRender()
 {
 	inherited::OnRender();
 
 	coop_render_nametags(); // COOP: nicktags1
+	coop_render_down(); // COOP: down1
 
 	if (m_pVoiceChat)
 		m_pVoiceChat->OnRender();

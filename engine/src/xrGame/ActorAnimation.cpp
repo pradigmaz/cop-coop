@@ -408,6 +408,7 @@ const char* mov_state[] ={
 	"run",
 	"sprint",
 };
+
 void CActor::g_SetAnimation( u32 mstate_rl )
 {
 
@@ -425,6 +426,39 @@ void CActor::g_SetAnimation( u32 mstate_rl )
 		}
 
 		return;
+	}
+	// COOP: down1 -- a knocked down actor crawls, the whole body plays one clip
+	{
+		IKinematicsAnimated* ka = Visual()->dcast_PKinematicsAnimated();
+		if (m_coop_down)
+		{
+			LPCSTR clip = (mstate_rl & mcFwd) ? "coop_crawl_fwd" : (mstate_rl & mcBack) ? "coop_crawl_back" :
+				(mstate_rl & mcLStrafe) ? "coop_crawl_l" : (mstate_rl & mcRStrafe) ? "coop_crawl_r" : "coop_crawl_idle";
+			MotionID m = ka->ID_Cycle_Safe(clip);
+			if (!m.valid())
+				m = ka->ID_Cycle_Safe("wounded_2_idle_0"); // no crawl clips installed: a vanilla lying pose
+			if (m.valid())
+			{
+				if (m_current_legs != m)
+				{
+					ka->PlayCycle(m);
+					m_current_legs = m;
+					m_current_torso.invalidate();
+					m_current_head.invalidate();
+					m_current_legs_blend = nullptr;
+					m_current_torso_blend = nullptr;
+				}
+				m_coop_down_anim = true;
+				return;
+			}
+		}
+		else if (m_coop_down_anim)
+		{
+			m_coop_down_anim = false;
+			m_current_legs.invalidate();
+			m_current_torso.invalidate();
+			m_current_head.invalidate();
+		}
 	}
 	STorsoWpn::eMovingState	moving_idx 		= STorsoWpn::eIdle;
 	SActorState*					ST 		= 0;

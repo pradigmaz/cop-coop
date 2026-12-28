@@ -257,8 +257,13 @@ int g_coop_join_delay = 1000; /* COOP: seatsave1, was 3000 */ // COOP: rec4a2 --
 extern void coop_rec_world_start(); // COOP: rec4a
 extern void coop_time_reanchor_once(const char* who); // COOP: worldfix1
 extern void coop_time_forget(); // COOP: worldfix1
+void coop_down_latch(); // COOP: down2 (Actor.cpp)
+void coop_down_restore_later(LPCSTR nick, u16 body); // COOP: down5
+void coop_down_world_reset(); // COOP: down5
+
 void game_sv_freemp::Create(shared_str& options)
 {
+	coop_down_latch(); // COOP: down2 -- the knockdown time is taken once per loaded world
 	coop_rec_world_start(); // COOP: rec4a -- a new server starts with an empty store (before the base class makes the world: a loaded save fills the store later)
 	inherited::Create(options);
 	R_ASSERT2(rpoints[0].size(), "rpoints for players not found");
@@ -3259,6 +3264,7 @@ namespace coop_prec
             }
             return false;
         }
+        ::coop_down_restore_later(e.nick, act->ID); // COOP: down5 -- knocked down when he left (or in the save): down again
         held_rec* h = held_find(e.nick);
         if (h)
         {
@@ -3541,7 +3547,7 @@ void coop_rec_tick()
 }
 
 // COOP: rec4a -- called by game_sv_freemp::Create when a server starts: the store and the join list start empty
-void coop_rec_world_start() { ++g_coop_world_gen; g_coop_world_t0 = Device.dwTimeGlobal; /* COOP: stalepos1 */ coop_time_forget(); coop_prec::world_start(); } // COOP: worldfix1 (coop_time_forget)
+void coop_rec_world_start() { coop_down_world_reset(); /* COOP: down5 */ ++g_coop_world_gen; g_coop_world_t0 = Device.dwTimeGlobal; /* COOP: stalepos1 */ coop_time_forget(); coop_prec::world_start(); } // COOP: worldfix1 (coop_time_forget)
 
 // COOP: rec4a -- called by game_sv_freemp::RespawnPlayer for every spawn of a player (after the connect and after every death)
 void coop_rec_on_respawn(xrClientData* cl)

@@ -2604,6 +2604,10 @@ void CCC_RegisterCommands()
 	CMD4(CCC_Integer, "coop_rec_period", &g_coop_rec_period, 0, 300); // COOP: rec3 -- seconds between rounds of player snapshots, 0 = off
 	CMD4(CCC_Integer, "coop_start_money", &g_coop_start_money, 0, 1000000); // COOP: rec4a -- money a newcomer (no record) gets once, 0 = none
 	CMD4(CCC_Integer, "coop_kit_always", &g_coop_kit_always, 0, 1); // COOP: rec4a -- 1 = start kit at every respawn (development), 0 = only for a player with no record
+	extern int g_coop_down_time; // COOP: down1
+	CMD4(CCC_Integer, "coop_down_time", &g_coop_down_time, 10, 3600); // seconds a knocked down player has before death (taken on world load)
+	extern int g_coop_down_pp; // COOP: down4
+	CMD4(CCC_Integer, "coop_down_pp", &g_coop_down_pp, 0, 1); // 1 = pulsing picture while knocked down
 	CMD4(CCC_Integer, "coop_join_delay", &g_coop_join_delay, 500, 10000); // COOP: rec4a2 -- ms between a respawn and the record apply (default 3000)
 	// COP_ENGINE_PATCH: COP-ENG-212 - client setting is available in MASTER_GOLD too.
 	CMD3(CCC_Mask, "g_3d_pda", &psPda3D, 1);

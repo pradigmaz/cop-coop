@@ -25,6 +25,9 @@ void CBolt::OnH_A_Chield()
 
 void CBolt::Throw() 
 {
+	if (!m_fake_missile) // COOP: the host has not sent the next bolt yet -- skip the throw, do not crash
+		return;
+
 	CMissile* l_pBolt = m_fake_missile->cast_missile();
 	if (!l_pBolt)
 	{

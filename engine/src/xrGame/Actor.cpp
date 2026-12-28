@@ -14,6 +14,7 @@ u32 MiniOSActorHitSerial() { return miniosActorHitStamp.load(std::memory_order_r
 #include "Hit.h"
 #include "PHDestroyable.h"
 #include "Car.h"
+#include "../xrEngine/EffectorPP.h" // COOP: down2
 #include "xrServer_Objects_ALife_Monsters.h"
 #include "cameralook.h"
 #include "CameraFirstEye.h"
@@ -623,6 +624,7 @@ void	CActor::Hit(SHit* pHDS)
 {
     // COP_ENGINE_PATCH: COP-ENG-185 - stop accelerated simulation before incoming damage.
     if (this == Actor() && pHDS->power > 0.f && cop_sleep::active()) cop_sleep::clear();
+	if (m_coop_down) return; // COOP: down1 -- nothing hurts a downed player
 	bool b_initiated = pHDS->aim_bullet; // physics strike by poltergeist
 
 	pHDS->aim_bullet = false;
@@ -1008,12 +1010,119 @@ void CActor::HitSignal(float perc, Fvector& vLocalDir, CObject* who, s16 element
 void start_tutorial(LPCSTR name);
 #include "game_sv_mp.h" // COOP
 
+// COOP: down5 -- the host remembers by nick who lies knocked down: leaving the game and a coop save keep it
+struct coop_down_rec
+{
+	shared_str	nick;
+	float		left = 0.f;
+	float		total = 0.f;
+	u16			body = u16(-1);	// the new body of this player which has to lie down again
+	u32			at = 0;			// and when
+};
+
+static xr_vector<coop_down_rec>& coop_down_mem()
+{
+	static xr_vector<coop_down_rec> v;
+	return v;
+}
+
+static LPCSTR coop_down_nick(const CActor* A)
+{
+	if (!Level().game)
+		return nullptr;
+	game_PlayerState* ps = Game().GetPlayerByGameID(A->ID());
+	return ps ? ps->getName() : nullptr;
+}
+
+static coop_down_rec* coop_down_find(LPCSTR nick)
+{
+	for (coop_down_rec& r : coop_down_mem())
+		if (0 == _stricmp(r.nick.c_str(), nick))
+			return &r;
+	return nullptr;
+}
+
+static void coop_down_remember(const CActor* A, float left, float total)
+{
+	LPCSTR nick = coop_down_nick(A);
+	if (!nick || !nick[0])
+		return;
+	coop_down_rec* r = coop_down_find(nick);
+	if (!r)
+	{
+		coop_down_mem().push_back(coop_down_rec());
+		r = &coop_down_mem().back();
+		r->nick = nick;
+	}
+	r->left = left;
+	r->total = total;
+}
+
+static void coop_down_forget(const CActor* A)
+{
+	LPCSTR nick = coop_down_nick(A);
+	coop_down_rec* r = nick ? coop_down_find(nick) : nullptr;
+	if (r)
+		coop_down_mem().erase(coop_down_mem().begin() + (r - &coop_down_mem().front()));
+}
+
+// game_sv_freemp: the join of this player goes on, his new body is 'body'
+void coop_down_restore_later(LPCSTR nick, u16 body)
+{
+	if (coop_down_rec* r = coop_down_find(nick))
+	{
+		r->body = body;
+		r->at = Device.dwTimeGlobal + 1000;
+	}
+}
+
+void coop_down_world_reset() { coop_down_mem().clear(); }
+
+// for coop_saves.script: lines "nick <tab> seconds left <tab> seconds total"
+LPCSTR coop_down_mem_get()
+{
+	static xr_string out;
+	out.clear();
+	for (const coop_down_rec& r : coop_down_mem())
+	{
+		string256 line;
+		xr_sprintf(line, "%s\t%.1f\t%.1f\n", r.nick.c_str(), r.left, r.total);
+		out += line;
+	}
+	return out.c_str();
+}
+
+void coop_down_mem_put(LPCSTR text)
+{
+	coop_down_mem().clear();
+	while (text && text[0])
+	{
+		const char* t1 = strchr(text, '\t');
+		const char* t2 = t1 ? strchr(t1 + 1, '\t') : nullptr;
+		const char* end = t2 ? strchr(t2 + 1, '\n') : nullptr;
+		if (!end || t1 == text || t1 - text > 60)
+			break;
+		string64 nick;
+		strncpy_s(nick, sizeof(nick), text, t1 - text);
+		coop_down_rec r;
+		r.nick = nick;
+		r.left = float(atof(t1 + 1));
+		r.total = float(atof(t2 + 1));
+		if (r.left > 0.f)
+			coop_down_mem().push_back(r);
+		text = end + 1;
+	}
+}
+
 void CActor::Die	(CObject* who)
 {
 #ifdef DEBUG
 	Msg("--- Actor [%s] dies !", this->Name());
 #endif // #ifdef DEBUG
 	coop_EjectDead();	// COOP (carfix30): leave the seat BEFORE the death physics, otherwise no ragdoll is made and the car stays occupied by a corpse
+	m_coop_down = false; // COOP: down1
+	if (OnServer())
+		coop_down_forget(this); // COOP: down5
 	inherited::Die		(who);
 
 	// COOP: a player killed by a script (e.g. surge_manager: db.actor:kill(db.actor)) never went through the
@@ -1452,9 +1561,218 @@ void CActor::UpdateLensFOV(CWeapon* wpn, float value)
 }
 
 #include "game_sv_mp.h"
+// COOP: down1 -- knockdown: instead of dying the player lies down and can crawl; death after a timer or by giving up (G for 10 s).
+int g_coop_down_time = 300;			// console value (seconds); it is taken when a world is loaded, the host value counts
+int g_coop_down_time_world = 300;	// the value of the loaded world
+#define COOP_DOWN_GIVEUP_MS 5000
+#define COOP_DOWN_PP_ID 29731
+
+int g_coop_down_pp = 1; // COOP: down4 -- the pulsing picture of a knocked down player (tick box of the tab "Cooperative")
+
+void coop_down_latch() // game_sv_freemp::Create
+{
+	g_coop_down_time_world = g_coop_down_time;
+}
+
+// used by the AI: a knocked down actor is not an enemy
+bool coop_is_downed(const CEntityAlive* entity)
+{
+	CActor* actor = entity ? const_cast<CEntityAlive*>(entity)->cast_actor() : nullptr;
+	return actor && actor->CoopDowned();
+}
+
+// the picture of a knocked down player: faded, reddish, pulsing like a heart
+class CCoopDownPP : public CEffectorPP
+{
+public:
+	CCoopDownPP() : CEffectorPP(EEffectorPPType(COOP_DOWN_PP_ID), 1000000.f) {}
+	BOOL Process(SPPInfo& pp) override
+	{
+		CActor* A = Actor();
+		if (!A || !A->CoopDowned() || !A->g_Alive())
+			return FALSE;
+		if (!g_coop_down_pp) // COOP: down4 -- switched off: the effector stays, so it can be switched on again
+		{
+			pp = pp_identity;
+			return TRUE;
+		}
+		const float period = A->CoopDownLeft() < 30.f ? 0.7f : 1.2f;
+		const float t = fmodf(Device.fTimeGlobal, period);
+		const float beat = _max(_max(0.f, 1.f - _abs(t - 0.14f) / 0.14f), 0.7f * _max(0.f, 1.f - _abs(t - 0.42f) / 0.14f));
+		pp = pp_identity;
+		pp.gray = 0.7f;
+		pp.blur = 0.25f * beat;
+		pp.duality.h = 0.006f * beat;
+		pp.duality.v = 0.003f * beat;
+		pp.color_base.set(0.50f + 0.06f * beat, 0.42f - 0.04f * beat, 0.42f - 0.04f * beat);
+		pp.color_add.set(0.03f + 0.07f * beat, 0.f, 0.f);
+		pp.noise.intensity = 0.12f;
+		pp.noise.grain = 1.f;
+		pp.noise.fps = 30.f;
+		return TRUE;
+	}
+};
+
+bool CActor::CoopTryKnockdown()
+{
+	if (m_coop_down_dying)
+		return false;
+	if (m_coop_down)
+		return true;
+	if (!g_Alive() || (Holder() != nullptr && !Holder()->cast_car())) // a mounted gun: the ordinary death
+		return false;
+	CoopSetDown(true, float(g_coop_down_time_world));
+	CoopDownSend(1, float(g_coop_down_time_world));
+	return true;
+}
+
+void CActor::CoopSetDown(bool down, float seconds)
+{
+	if (down && OnServer() && !g_Alive())
+		return;
+	m_coop_down = down;
+	m_coop_down_left = down ? seconds : 0.f;
+	m_coop_down_total = m_coop_down_left;
+	m_coop_down_gsince = 0;
+	m_coop_down_gsent = false;
+}
+
+void CActor::CoopDownSend(u8 mode, float seconds)
+{
+	NET_Packet P;
+	u_EventGen(P, GEG_COOP_DOWN, ID());
+	P.w_u8(mode);
+	P.w_float(seconds);
+	if (mode == 4) // COOP: down4
+		P.w_float(m_coop_down_total);
+	u_EventSend(P);
+}
+
+void CActor::CoopDownFinish()
+{
+	CoopSetDown(false, 0.f);
+	coop_down_forget(this); // COOP: down5 (host only function)
+	CoopDownSend(0, 0.f);
+	m_coop_down_dying = true; // the next condition update goes the ordinary death way
+	SetfHealth(0.001f);
+	conditions().ChangeHealth(-10.f);
+}
+
+void CActor::CoopRevived()
+{
+	CoopSetDown(false, 0.f);
+	if (OnServer())
+		coop_down_forget(this); // COOP: down5
+	SetfHealth(0.3f);
+	conditions().ChangeBleeding(100.f);
+	conditions().ChangeRadiation(-1.f);
+}
+
+void CActor::CoopDownRevive()
+{
+	CoopRevived();
+	CoopDownSend(3, 0.f);
+}
+
+void CActor::CoopDownNotify()
+{
+	if (g_dedicated_server || !CurrentGameUI() || !Level().game)
+		return;
+	game_PlayerState* ps = Game().GetPlayerByGameID(ID());
+	string256 text;
+	xr_sprintf(text, "%s%s %s%s", "%c[255,255,240,190]", ps ? ps->getName() : cName().c_str(), "%c[255,230,80,70]", "\xF2\xFF\xE6\xE5\xEB\xEE \xF0\xE0\xED\xE5\xED");
+	CurrentGameUI()->CommonMessageOut(text);
+}
+
+void CActor::CoopDownUpdate()
+{
+	const bool own = (this == Actor());
+	if (OnServer() && !m_coop_down && g_Alive() && !coop_down_mem().empty()) // COOP: down5 -- he left while down and is back
+	{
+		LPCSTR nick = coop_down_nick(this);
+		coop_down_rec* r = nick ? coop_down_find(nick) : nullptr;
+		if (r && r->body == ID() && Device.dwTimeGlobal >= r->at)
+		{
+			r->body = u16(-1);
+			const float left = r->left;
+			const float total = r->total;
+			CoopSetDown(true, left);
+			m_coop_down_total = total;
+			m_coop_down_sync = Device.dwTimeGlobal;
+			CoopDownSend(4, left);
+		}
+	}
+	if (m_coop_down && m_holder && g_Alive())
+	{
+		coop_EjectDowned();
+		if (own)
+			m_coop_down_hands = false; // hide the weapon again
+	}
+	if (own && g_Alive() && !m_coop_down_dying && m_coop_down != m_coop_down_hands)
+	{
+		m_coop_down_hands = m_coop_down;
+		if (m_coop_down && HudAnimator() && HudAnimator()->IsActive())
+			HudAnimator()->StopAnimator(); // COOP: down4
+		SetWeaponHideState(INV_STATE_BLOCK_ALL, m_coop_down);
+		if (m_coop_down)
+		{
+			if (CurrentGameUI())
+				CurrentGameUI()->HideActorMenu();
+			if (cam_active != eacLookAt)
+				m_coop_down_cam = cam_active;
+			if (HasCameraEffector())
+				Cameras().AddPPEffector(new CCoopDownPP());
+		}
+		else
+		{
+			mstate_wishful &= ~(mcCrouch | mcAccel);
+			cam_Set(m_coop_down_cam);
+		}
+	}
+	if (own && m_coop_down && g_Alive() && cam_active != eacLookAt)
+		cam_Set(eacLookAt); // only the third person view while down
+	if (!m_coop_down || !g_Alive())
+		return;
+
+	m_coop_down_left = _max(0.f, m_coop_down_left - Device.fTimeDelta);
+	if (OnServer())
+		coop_down_remember(this, m_coop_down_left, m_coop_down_total); // COOP: down5
+
+	if (own)
+	{
+		if (pInput->iGetAsyncKeyState(SDL_SCANCODE_G))
+		{
+			if (!m_coop_down_gsince)
+				m_coop_down_gsince = Device.dwTimeGlobal;
+			else if (!m_coop_down_gsent && Device.dwTimeGlobal - m_coop_down_gsince >= COOP_DOWN_GIVEUP_MS)
+			{
+				m_coop_down_gsent = true;
+				if (OnServer())
+					m_coop_down_left = 0.f;
+				else
+					CoopDownSend(2, 0.f);
+			}
+		}
+		else
+		{
+			m_coop_down_gsince = 0;
+			m_coop_down_gsent = false;
+		}
+	}
+
+	if (OnServer() && m_coop_down_left <= 0.f)
+		CoopDownFinish();
+	else if (OnServer() && Device.dwTimeGlobal - m_coop_down_sync >= 1000) // COOP: down4 -- players who joined later see the crawl
+	{
+		m_coop_down_sync = Device.dwTimeGlobal;
+		CoopDownSend(4, m_coop_down_left);
+	}
+}
+
 void CActor::UpdateCL()
 {
 	PROF_EVENT("CActor UpdateCL");
+	CoopDownUpdate(); // COOP: down1
 
 	if (g_dedicated_server && g_Alive())
 	{
@@ -1631,6 +1949,8 @@ void CActor::UpdateCL()
 		static bool s_coop_bp_closing = false;
 		if (!HudAnimator()->IsActive())
 			s_coop_bp_closing = false;
+		else if (m_holder && HudAnimator()->GetSection() == "pf_hoc_backpack_open")
+			HudAnimator()->StopAnimator(); // COOP: down4 -- the backpack in a car hung and blocked F
 		else if (!s_coop_bp_closing && HudAnimator()->GetSection() == "pf_hoc_backpack_open" && CurrentGameUI() && !CurrentGameUI()->ActorMenu().IsShown())
 		{
 			s_coop_bp_closing = true;
@@ -2711,6 +3031,65 @@ void coop_render_nametags()
 
 	if (s_alpha.size() > 64)
 		s_alpha.clear();
+}
+
+// COOP: down1 -- the screen of a knocked down player (called from game_cl_freemp::OnRender)
+void coop_render_down()
+{
+	CActor* A = Actor();
+	if (!A || !A->CoopDowned() || !A->g_Alive())
+		return;
+	// COOP: down3 -- the section "graffiti32" does not exist in this game (GetFont of a missing section is a fatal error)
+	LPCSTR big_name = pSettings->section_exist("ui_font_graffiti32") ? "ui_font_graffiti32" : ARIAL14_FONT_NAME;
+	CGameFont* big = UI().Font().GetFont(big_name);
+	CGameFont* font = coop_nick_font(0);
+	if (!big || !font)
+		return;
+
+	const int left = iCeil(A->CoopDownLeft());
+	const float x = Device.TargetWidth * 0.5f;
+	float y = Device.TargetHeight * 0.66f;
+	string256 line;
+
+	const float pulse = 0.5f + 0.5f * _sin(Device.fTimeGlobal * (left < 30 ? 9.f : 4.f));
+	big->SetAligment(CGameFont::alCenter);
+	big->SetColor(color_argb(255, 200 + iFloor(55.f * pulse), 40, 30));
+	big->Out(x, y, "%s", "\xD2\xDF\xC6\xC5\xCB\xCE\xC5 \xD0\xC0\xCD\xC5\xCD\xC8\xC5");
+	y += big->GetHeight() * 1.25f;
+
+	font->SetAligment(CGameFont::alCenter);
+	font->SetColor(color_argb(255, 236, 228, 196));
+	xr_sprintf(line, "\xC6\xE4\xE8\xF2\xE5 \xEF\xEE\xEC\xEE\xF9\xE8 \xED\xE0\xEF\xE0\xF0\xED\xE8\xEA\xE0. \xCE\xF1\xF2\xE0\xEB\xEE\xF1\xFC %d:%02d", left / 60, left % 60);
+	font->Out(x, y, "%s", line);
+	y += font->GetHeight() * 1.4f;
+
+	// the time bar
+	const int BAR = 60;
+	string128 bar;
+	for (int i = 0; i < BAR; ++i)
+		bar[i] = '|';
+	bar[BAR] = 0;
+	const float bar_x = x - font->SizeOf_(bar) * 0.5f;
+	font->SetAligment(CGameFont::alLeft);
+	font->SetColor(color_argb(110, 90, 90, 90));
+	font->Out(bar_x, y, "%s", bar);
+	const float part = A->CoopDownTotal() > 0.f ? A->CoopDownLeft() / A->CoopDownTotal() : 0.f;
+	bar[_min(_max(iCeil(part * BAR), 0), BAR)] = 0;
+	font->SetColor(color_argb(255, 205, 45, 35));
+	font->Out(bar_x, y, "%s", bar);
+	y += font->GetHeight() * 1.4f;
+
+	font->SetAligment(CGameFont::alCenter);
+	font->SetColor(color_argb(200, 236, 228, 196));
+	const u32 since = A->CoopDownGiveUpSince();
+	if (since)
+	{
+		const int wait = iCeil(_max(0.f, (float(COOP_DOWN_GIVEUP_MS) - float(Device.dwTimeGlobal - since)) / 1000.f));
+		xr_sprintf(line, "\xD1\xE4\xE0\xB8\xF2\xE5\xF1\xFC... %d", wait);
+	}
+	else
+		xr_strcpy(line, "\xD3\xE4\xE5\xF0\xE6\xE8\xE2\xE0\xE9\xF2\xE5 G 5 \xF1\xE5\xEA\xF3\xED\xE4, \xF7\xF2\xEE\xE1\xFB \xF1\xE4\xE0\xF2\xFC\xF1\xFF");
+	font->Out(x, y, "%s", line);
 }
 
 void CActor::SetPhPosition(const Fmatrix &transform)

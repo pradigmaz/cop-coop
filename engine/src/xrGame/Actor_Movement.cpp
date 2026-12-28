@@ -85,7 +85,8 @@ void CActor::g_cl_ValidateMState(float dt, u32 mstate_wf)
 		m_bJumpKeyPressed	=	FALSE;
 
 	// Зажало-ли меня/уперся - не двигаюсь
-	if (((character_physics_support()->movement()->GetVelocityActual()<0.2f)&&(!(mstate_real&(mcFall|mcJump)))) || character_physics_support()->movement()->bSleep) 
+	const float coop_still = m_coop_down ? 0.03f : 0.2f; // COOP: down4 -- a crawl is slower than the solo "standing still" limit, the backward one was always cut off
+	if (((character_physics_support()->movement()->GetVelocityActual()<coop_still)&&(!(mstate_real&(mcFall|mcJump)))) || character_physics_support()->movement()->bSleep) 
 	{
 		mstate_real				&=~ mcAnyMove;
 	}
@@ -153,10 +154,19 @@ void CActor::g_cl_ValidateMState(float dt, u32 mstate_wf)
 	}
 };
 
+constexpr float g_coop_down_speed = 0.7f; // COOP: down4 -- crawl speed, fixed (not a setting of the player)
+
 void CActor::g_cl_CheckControls(u32 mstate_wf, Fvector &vControlAccel, float &Jump, float dt)
 {
 	mstate_old				= mstate_real;
 	vControlAccel.set		(0,0,0);
+
+	if (m_coop_down) // COOP: down1 -- crawling: only the four directions, the lowest posture
+	{
+		mstate_wf = (mstate_wf & mcAnyMove) | mcCrouch | mcAccel;
+		mstate_wishful = (mstate_wishful & mcAnyMove) | mcCrouch | mcAccel;
+		mstate_real &= ~(mcSprint | mcJump | mcLLookout | mcRLookout);
+	}
 
 	if (!(mstate_real&mcFall) && (character_physics_support()->movement()->Environment()==CPHMovementControl::peInAir)) 
 	{
@@ -169,7 +179,7 @@ void CActor::g_cl_CheckControls(u32 mstate_wf, Fvector &vControlAccel, float &Ju
 		}
 	}
 
-	if(!CanMove()) 
+	if(!m_coop_down && !CanMove()) // COOP: down1
 	{
 		if(mstate_wf&mcAnyMove) 
 		{
@@ -307,18 +317,22 @@ void CActor::g_cl_CheckControls(u32 mstate_wf, Fvector &vControlAccel, float &Ju
 			{	
 				scale = m_fWalkAccel / scale;
 
-				if (bAccelerated)
-					if (mstate_real&mcBack)
-						scale *= m_fRunBackFactor;
+				if (!m_coop_down || !(mstate_real&mcBack)) // COOP: down4 -- no backward penalty for a crawl
+				{
+					if (bAccelerated)
+						if (mstate_real&mcBack)
+							scale *= m_fRunBackFactor;
+						else
+							scale *= m_fRunFactor;
 					else
-						scale *= m_fRunFactor;
-				else
-					if (mstate_real&mcBack)
-						scale *= m_fWalkBackFactor;
+						if (mstate_real&mcBack)
+							scale *= m_fWalkBackFactor;
+				}
 
 
 
 				if (mstate_real&mcCrouch)	scale *= m_fCrouchFactor;
+				if (m_coop_down)		scale *= g_coop_down_speed; // COOP: down2
 				if (mstate_real&mcClimb)	scale *= m_fClimbFactor;
 				if (mstate_real&mcSprint)	scale *= m_fSprintFactor;
 

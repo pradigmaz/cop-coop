@@ -95,7 +95,7 @@ bool CUIGameFMP::IR_UIOnKeyboardPress(int dik)
 	} break;
 	case kINVENTORY:
 	{
-		if (!pActor->inventory_disabled())
+		if (!pActor->inventory_disabled() && !pActor->CoopDowned()) // COOP: down1
 			ShowActorMenu();
 	} break;
 	case kSCORES: // COOP: npcfix3 -- the active task while the key (Tab) is held, the same code as CUIGameSP::IR_UIOnKeyboardPress
