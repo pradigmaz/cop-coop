@@ -288,13 +288,22 @@ local function ensure_task(rec)
         end
         if before == nil then
             cli.applied[rec.id] = { title = rec.title, descr = rec.descr }
+            if in_progress then -- COOP: skad7 the task was here already: it takes the texts of the host
+                pcall(function()
+                    gt:set_title(rec.title)
+                    gt:set_description(rec.descr)
+                end)
+            end
         elseif in_progress and (before.title ~= rec.title or before.descr ~= rec.descr) then
+            -- COOP: skad7 the Skadovsk scripts of the host add the text of the new stage to the message, so does the client
+            local detail = nil
+            if before.descr ~= rec.descr and string.find(rec.id, "pf_skad", 1, true) == 1 then detail = game.translate_string(rec.descr) end
             before.title = rec.title
             before.descr = rec.descr
             pcall(function()
                 gt:set_title(rec.title)
                 gt:set_description(rec.descr)
-                news_manager.send_task(db.actor, "updated", gt)
+                news_manager.send_task(db.actor, "updated", gt, detail)
             end)
         end
     end

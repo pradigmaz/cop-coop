@@ -8727,6 +8727,219 @@ end
 $n = $n.Replace("`r`n", "`n")
 Plan-LiteralMulti $skadPatr 'pf_skad_patrol.script: money reward sync (edit 60)' '-- COOP: skad4 patrol_reward' $o $n
 
+# --- Edit 64: Skadovsk lamps and radio are created in coop (the players are not in the A-Life registry) ---
+$skadProps  = Join-Path $GameDir 'ixr_addons\~pf-skad\scripts\pf_skad_props.script'
+$o = @'
+    if (a.x-620)^2+(a.z-1381)^2>150^2 then return end
+    local sim = alife()
+    if not sim or not sim:object(db.actor:id(),true) then return end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    -- COOP: skad7 props_players (the players are not in the A-Life registry, the old check never passed; any player near the hold counts)
+    local near = (a.x-620)^2+(a.z-1381)^2<=150^2
+    if not near and coop_actor and coop_actor.any_player_near_xz then near = coop_actor.any_player_near_xz(620,1381,150^2) end
+    if not near then return end
+    local sim = alife()
+    if not sim or not sim:actor() then return end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadProps 'pf_skad_props.script: lamps and radio in coop (edit 64)' '-- COOP: skad7 props_players' $o $n
+
+# --- Edit 65: the Skadovsk PDA messages of the NPCs go to every player ---
+$skadMuster = Join-Path $GameDir 'ixr_addons\~pf-skad\scripts\pf_skad_muster.script'
+$o = @'
+    db.actor:give_game_news(tr("pf_skad_skull_name"),tr("pf_skad_assault_"..which),
+        "ui_inGame2_Dolg_4",0,5800,0)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    db.actor:give_game_news(tr("pf_skad_skull_name"),tr("pf_skad_assault_"..which),
+        "ui_inGame2_Dolg_4",0,5800,0)
+    if alife() and coop_net and coop_net.skad_fx then coop_net.skad_fx("n","pf_skad_skull_name;pf_skad_assault_"..which..";ui_inGame2_Dolg_4;5800") end -- COOP: skad7 news_front
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadFront 'pf_skad_front.script: PDA message for every player (edit 65)' '-- COOP: skad7 news_front' $o $n
+
+$o = @'
+    db.actor:give_game_news(tr("pf_skad_"..(sender or "gunko").."_name"),
+        tr("pf_skad_"..key),"ui_inGame2_Dolg_2",0,7000,0)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    db.actor:give_game_news(tr("pf_skad_"..(sender or "gunko").."_name"),
+        tr("pf_skad_"..key),"ui_inGame2_Dolg_2",0,7000,0)
+    if alife() and coop_net and coop_net.skad_fx then coop_net.skad_fx("n","pf_skad_"..(sender or "gunko").."_name;pf_skad_"..key..";ui_inGame2_Dolg_2;7000") end -- COOP: skad7 news_march
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadMarch 'pf_skad_march.script: PDA message for every player (edit 65)' '-- COOP: skad7 news_march' $o $n
+
+$o = @'
+    db.actor:give_game_news(tr("pf_skad_"..who.."_name"),tr(key),
+        who=="medvedev" and "ui_inGame2_Freedom_2" or "ui_inGame2_Dolg_4",0,5800,0)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    db.actor:give_game_news(tr("pf_skad_"..who.."_name"),tr(key),
+        who=="medvedev" and "ui_inGame2_Freedom_2" or "ui_inGame2_Dolg_4",0,5800,0)
+    if alife() and coop_net and coop_net.skad_fx then coop_net.skad_fx("n","pf_skad_"..who.."_name;"..key..";"..(who=="medvedev" and "ui_inGame2_Freedom_2" or "ui_inGame2_Dolg_4")..";5800") end -- COOP: skad7 news_muster
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadMuster 'pf_skad_muster.script: PDA message for every player (edit 65)' '-- COOP: skad7 news_muster' $o $n
+
+$o = @'
+        db.actor:give_game_news(game.translate_string("pf_skad_kurenkov_name"),
+            game.translate_string("pf_skad_past_farewell"),"ui_inGame2_Dolg_2",0,6500,0)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+        db.actor:give_game_news(game.translate_string("pf_skad_kurenkov_name"),
+            game.translate_string("pf_skad_past_farewell"),"ui_inGame2_Dolg_2",0,6500,0)
+        if alife() and coop_net and coop_net.skad_fx then coop_net.skad_fx("n","pf_skad_kurenkov_name;pf_skad_past_farewell;ui_inGame2_Dolg_2;6500") end -- COOP: skad7 news_past
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadPast 'pf_skad_past.script: PDA message for every player (edit 65)' '-- COOP: skad7 news_past' $o $n
+
+$o = @'
+    db.actor:give_game_news(tr("pf_skad_ryleev_name"),tr("pf_skad_call_"..s.call),
+        "ui_inGame2_Dolg_2",0,7000,0)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    db.actor:give_game_news(tr("pf_skad_ryleev_name"),tr("pf_skad_call_"..s.call),
+        "ui_inGame2_Dolg_2",0,7000,0)
+    if alife() and coop_net and coop_net.skad_fx then coop_net.skad_fx("n","pf_skad_ryleev_name;pf_skad_call_"..s.call..";ui_inGame2_Dolg_2;7000") end -- COOP: skad7 news_rescue
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadRescue 'pf_skad_rescue.script: PDA message for every player (edit 65)' '-- COOP: skad7 news_rescue' $o $n
+
+$o = @'
+    db.actor:give_game_news(tr(name.."_name"),tr(prefix..key),"ui_inGame2_"..icon,0,6500,0)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    db.actor:give_game_news(tr(name.."_name"),tr(prefix..key),"ui_inGame2_"..icon,0,6500,0)
+    if alife() and coop_net and coop_net.skad_fx then coop_net.skad_fx("n",name.."_name;"..prefix..key..";ui_inGame2_"..icon..";6500") end -- COOP: skad7 news_walk
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadWalk 'pf_skad_walk.script: PDA message for every player (edit 65)' '-- COOP: skad7 news_walk' $o $n
+
+$o = @'
+                tell(game.translate_string("jup_b6_scientist_novikov"),"signal","ui_inGame2_Novikov")
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+                tell(game.translate_string("jup_b6_scientist_novikov"),"signal","ui_inGame2_Novikov")
+                if alife() and coop_net and coop_net.skad_fx then coop_net.skad_fx("n","jup_b6_scientist_novikov;pf_skad_tri_signal;ui_inGame2_Novikov;6200") end -- COOP: skad7 news_novikov
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadFind 'pf_skad_finders.script: PDA message for every player (edit 65)' '-- COOP: skad7 news_novikov' $o $n
+
+# --- Edit 66: the attic scene with the controller: message, slow motion, focus sounds and shots for the clients ---
+$o = @'
+local rt
+
+local function progress()
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+local rt
+
+-- COOP: skad7 loft_helper (the clients get the same scene: coop_net.script)
+local function coop_fx(cmd,arg)
+    if alife() and coop_net and coop_net.skad_fx then coop_net.skad_fx(cmd,arg) end
+end
+
+local function progress()
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadLoft 'pf_skad_loft.script: sender of the scene effects (edit 66)' '-- COOP: skad7 loft_helper' $o $n
+
+$o = @'
+    snd.frequency=pitch/math.max(0.001,rt.slow)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    snd.frequency=pitch/math.max(0.001,rt.slow)
+    coop_fx("lf",path..";"..pitch) -- COOP: skad7 loft_focus
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadLoft 'pf_skad_loft.script: focus sound (edit 66)' '-- COOP: skad7 loft_focus' $o $n
+
+$o = @'
+    level.hide_indicators() -- COOP: skad5 loft_hud_off
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    level.hide_indicators() -- COOP: skad5 loft_hud_off
+    rt.coop_hb=0 coop_fx("ls","0.2") -- COOP: skad7 loft_slow
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadLoft 'pf_skad_loft.script: slow motion starts (edit 66)' '-- COOP: skad7 loft_slow' $o $n
+
+$o = @'
+local function finish_slow_motion()
+    restore_time()
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+local function finish_slow_motion()
+    if rt.coop_hb then rt.coop_hb=nil coop_fx("le") end -- COOP: skad7 loft_end
+    restore_time()
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadLoft 'pf_skad_loft.script: scene effects end (edit 66)' '-- COOP: skad7 loft_end' $o $n
+
+$o = @'
+    if rt and rt.normal then pcall(restore_time) end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    if rt and rt.coop_hb then pcall(coop_fx,"le") end -- COOP: skad7 loft_reset
+    if rt and rt.normal then pcall(restore_time) end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadLoft 'pf_skad_loft.script: scene effects end on reset (edit 66)' '-- COOP: skad7 loft_reset' $o $n
+
+$o = @'
+    rt.sounds[#rt.sounds+1]=snd
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    rt.sounds[#rt.sounds+1]=snd
+    coop_fx("l3",string.format("%s;%.2f;%.2f;%.2f;%d;%d",path,point.x,point.y,point.z,near,far)) -- COOP: skad7 loft_spatial
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadLoft 'pf_skad_loft.script: shots of the scene (edit 66)' '-- COOP: skad7 loft_spatial' $o $n
+
+$o = @'
+    if s.phase=="return" then rt.clear_at=now+4000 end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    -- COOP: skad7 loft_state (repeated while the scene lasts: a lost message or a late player does not matter)
+    if (rt.normal or rt.weapons_hidden) and now>=(rt.coop_hb or 0) then
+        rt.coop_hb=now+200
+        coop_fx("ls",rt.normal and "0.2" or "1")
+    end
+    if s.phase=="return" then rt.clear_at=now+4000 end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadLoft 'pf_skad_loft.script: repeat the state of the scene (edit 66)' '-- COOP: skad7 loft_state' $o $n
+
+$o = @'
+    db.actor:give_game_news(game.translate_string("pf_skad_"..sender.."_name"),
+        game.translate_string("pf_skad_"..key),"ui_inGame2_Dolg_2",0,7000,0)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    db.actor:give_game_news(game.translate_string("pf_skad_"..sender.."_name"),
+        game.translate_string("pf_skad_"..key),"ui_inGame2_Dolg_2",0,7000,0)
+    coop_fx("n","pf_skad_"..sender.."_name;pf_skad_"..key..";ui_inGame2_Dolg_2;7000") -- COOP: skad7 news_loft
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadLoft 'pf_skad_loft.script: PDA message for every player (edit 66)' '-- COOP: skad7 news_loft' $o $n
+
 $alifeSrc  = Join-Path $GameDir 'gamedata\spawns\all.spawn'
 $alifeDst  = Join-Path $GameDir 'gamedata\levels\pripyat_full\alife.spawn'
 $alifeTodo = $false

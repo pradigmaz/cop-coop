@@ -831,6 +831,49 @@ local function skad_stop_snd(snd)
     if snd then pcall(function() if snd:playing() then snd:stop() end end) end
 end
 
+-- COOP: skad7 -- the attic scene of Skadovsk (the controller) on a client: the same slow motion as on the host; a player near the scene also gets the
+-- camera turn, the hidden weapon and HUD and the two focus sounds. The host repeats the state while the scene lasts (pf_skad_loft.script, patched).
+local loft = { at = nil, near = false, aid = nil, focus = nil, sounds = {}, checked = false }
+
+local function loft_end()
+    if not loft.at then return end
+    loft.at = nil
+    pcall(level.coop_set_local_time_factor, 1)
+    if loft.near then
+        loft.near = false
+        pcall(level.show_indicators)
+        pcall(function()
+            if db.actor:id() == loft.aid and db.actor:alive() then db.actor:restore_weapon() end -- a new body has no block to take back
+        end)
+    end
+    skad_stop_snd(loft.focus)
+    loft.focus = nil
+end
+
+local function loft_state(factor)
+    local me = db.actor
+    loft.at = time_global()
+    pcall(level.coop_set_local_time_factor, factor)
+    if loft.near or not me:alive() then return end
+    local p = me:position()
+    if math.abs(p.y - 8.78) > 3 or (p.x - 272.17) ^ 2 + (p.z - 929.87) ^ 2 > 15 ^ 2 then return end
+    loft.near = true
+    loft.aid = me:id()
+    pcall(level.hide_indicators)
+    pcall(function() me:hide_weapon() end)
+    pcall(function() me:actor_look_at_point(vector():set(272.17, 10.13, 929.87)) end)
+end
+
+-- every frame on a client (coop_actor_binder:update)
+function skad_slow_tick()
+    if alife() ~= nil or not db.actor then return end
+    if not loft.checked then -- a disconnect in the middle of the scene leaves the engine in slow motion
+        loft.checked = true
+        if level.get_global_time_factor() < 0.5 then pcall(level.coop_set_local_time_factor, 1) end
+    end
+    if loft.at and (time_global() - loft.at > 1500 or not db.actor:alive()) then loft_end() end
+end
+
 register("skadfx", function(payload)
     if alife() ~= nil or not db.actor then return end
     local cmd, arg = string.match(payload or "", "^([^;]*);?(.*)$")
@@ -853,6 +896,35 @@ register("skadfx", function(payload)
     elseif cmd == "vstop" then
         skad_stop_snd(skadfx_state.voice)
         skadfx_state.voice = nil
+    elseif cmd == "ls" then -- COOP: skad7 the state of the attic scene: the time factor
+        local f = tonumber(arg)
+        if f then loft_state(f) end
+    elseif cmd == "le" then
+        loft_end()
+    elseif cmd == "lf" then
+        local path, pitch = string.match(arg or "", "^([^;]*);(.*)$")
+        if path and loft.near then
+            skad_stop_snd(loft.focus)
+            pcall(function()
+                local snd = sound_object(path)
+                snd:play(me, 0, sound_object.s2d)
+                snd.frequency = tonumber(pitch) / math.max(0.001, level.get_global_time_factor())
+                loft.focus = snd
+            end)
+        end
+    elseif cmd == "l3" then -- COOP: skad7 the shots of the scene (3D)
+        local path, x, y, z, near, far = string.match(arg or "", "^([^;]*);([^;]*);([^;]*);([^;]*);([^;]*);([^;]*)$")
+        if path then
+            pcall(function()
+                local snd = sound_object(path)
+                snd:play_at_pos(me, vector():set(tonumber(x), tonumber(y), tonumber(z)), 0, sound_object.s3d)
+                snd.min_distance = tonumber(near)
+                snd.max_distance = tonumber(far)
+                snd.volume = 1
+                loft.sounds[#loft.sounds + 1] = snd
+                if #loft.sounds > 12 then table.remove(loft.sounds, 1) end
+            end)
+        end
     elseif cmd == "n" then
         local sk, tk, icon, ms = string.match(arg or "", "^([^;]*);([^;]*);([^;]*);?(.*)$")
         if not sk or not tk then return end
