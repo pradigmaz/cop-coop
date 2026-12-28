@@ -326,6 +326,10 @@ void CActor::OnEvent(NET_Packet& P, u16 type)
 			}
 			else if (mode == 3)
 				CoopRevived();
+			else if (mode == 5) // COOP: down9 -- this actor helps (seconds) or stops (0)
+				CoopSetHelp(seconds);
+			else if (mode == 6) // COOP: down9 -- this downed actor is being helped: the death timer stands
+				m_coop_held_left = seconds > 0.f ? seconds + 1.f : 0.f;
 			else if (mode == 4) // COOP: down4 -- the repeat of the host: state and timer, no chat line
 			{
 				const float total = P.r_float();

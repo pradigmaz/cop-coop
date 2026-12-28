@@ -625,6 +625,11 @@ void	CActor::Hit(SHit* pHDS)
     // COP_ENGINE_PATCH: COP-ENG-185 - stop accelerated simulation before incoming damage.
     if (this == Actor() && pHDS->power > 0.f && cop_sleep::active()) cop_sleep::clear();
 	if (m_coop_down) return; // COOP: down1 -- nothing hurts a downed player
+	if (OnServer() && m_coop_help_left > 0.f && pHDS->power > 0.f) // COOP: down9 -- a hit stops the help
+	{
+		m_coop_help_left = 0.f;
+		CoopDownSend(5, 0.f);
+	}
 	bool b_initiated = pHDS->aim_bullet; // physics strike by poltergeist
 
 	pHDS->aim_bullet = false;
@@ -1124,6 +1129,7 @@ void CActor::Die	(CObject* who)
 #endif // #ifdef DEBUG
 	coop_EjectDead();	// COOP (carfix30): leave the seat BEFORE the death physics, otherwise no ragdoll is made and the car stays occupied by a corpse
 	m_coop_down = false; // COOP: down1
+	m_coop_help_left = m_coop_getup_left = m_coop_held_left = 0.f; // COOP: down9
 	if (OnServer())
 		coop_down_forget(this); // COOP: down5
 	inherited::Die		(who);
@@ -1638,6 +1644,21 @@ void CActor::CoopSetDown(bool down, float seconds)
 	m_coop_down_total = m_coop_down_left;
 	m_coop_down_gsince = 0;
 	m_coop_down_gsent = false;
+	m_coop_held_left = 0.f; // COOP: down9
+	if (down)
+		m_coop_help_left = m_coop_getup_left = 0.f;
+}
+
+// COOP: down9 -- every machine: this actor starts (seconds > 0) or stops helping a downed partner
+void CActor::CoopSetHelp(float seconds)
+{
+	if (seconds > 0.f && m_coop_help_left <= 0.f && this == Actor())
+	{
+		r_model_yaw = r_model_yaw_dest = angle_normalize(r_torso.yaw); // face the man we looked at
+		r_model_yaw_delta = 0.f;
+	}
+	m_coop_help_time = _max(0.f, seconds);
+	m_coop_help_left = seconds > 0.f ? seconds + 1.f : 0.f; // the host ends it at `seconds`, the spare second covers the network
 }
 
 void CActor::CoopDownSend(u8 mode, float seconds)
@@ -1664,6 +1685,7 @@ void CActor::CoopDownFinish()
 void CActor::CoopRevived()
 {
 	CoopSetDown(false, 0.f);
+	m_coop_getup_left = 2.f; // COOP: down9 -- the length of wounded_to_idle_0
 	if (OnServer())
 		coop_down_forget(this); // COOP: down5
 	SetfHealth(0.3f);
@@ -1711,20 +1733,25 @@ void CActor::CoopDownUpdate()
 		if (own)
 			m_coop_down_hands = false; // hide the weapon again
 	}
-	if (own && g_Alive() && !m_coop_down_dying && m_coop_down != m_coop_down_hands)
+	// COOP: down9 -- timers of the help and of standing up (every machine)
+	if (!g_Alive())
+		m_coop_help_left = m_coop_getup_left = m_coop_held_left = 0.f;
+	m_coop_help_left = _max(0.f, m_coop_help_left - Device.fTimeDelta);
+	m_coop_getup_left = _max(0.f, m_coop_getup_left - Device.fTimeDelta);
+	m_coop_held_left = _max(0.f, m_coop_held_left - Device.fTimeDelta);
+	const bool posed = CoopPosed(); // knocked down, helping or standing up: no weapon, third person view
+	if (own && g_Alive() && !m_coop_down_dying && posed != m_coop_down_hands)
 	{
-		m_coop_down_hands = m_coop_down;
-		if (m_coop_down && HudAnimator() && HudAnimator()->IsActive())
+		m_coop_down_hands = posed;
+		if (posed && HudAnimator() && HudAnimator()->IsActive())
 			HudAnimator()->StopAnimator(); // COOP: down4
-		SetWeaponHideState(INV_STATE_BLOCK_ALL, m_coop_down);
-		if (m_coop_down)
+		SetWeaponHideState(INV_STATE_BLOCK_ALL, posed);
+		if (posed)
 		{
 			if (CurrentGameUI())
 				CurrentGameUI()->HideActorMenu();
 			if (cam_active != eacLookAt)
 				m_coop_down_cam = cam_active;
-			if (HasCameraEffector())
-				Cameras().AddPPEffector(new CCoopDownPP());
 		}
 		else
 		{
@@ -1732,12 +1759,19 @@ void CActor::CoopDownUpdate()
 			cam_Set(m_coop_down_cam);
 		}
 	}
-	if (own && m_coop_down && g_Alive() && cam_active != eacLookAt)
-		cam_Set(eacLookAt); // only the third person view while down
+	if (own && g_Alive() && m_coop_down != m_coop_down_fx) // the red picture is only for the downed one
+	{
+		m_coop_down_fx = m_coop_down;
+		if (m_coop_down && HasCameraEffector())
+			Cameras().AddPPEffector(new CCoopDownPP());
+	}
+	if (own && posed && g_Alive() && cam_active != eacLookAt)
+		cam_Set(eacLookAt); // only the third person view while down, helping or standing up
 	if (!m_coop_down || !g_Alive())
 		return;
 
-	m_coop_down_left = _max(0.f, m_coop_down_left - Device.fTimeDelta);
+	if (m_coop_held_left <= 0.f) // COOP: down9 -- while somebody helps, the time stands
+		m_coop_down_left = _max(0.f, m_coop_down_left - Device.fTimeDelta);
 	if (OnServer())
 		coop_down_remember(this, m_coop_down_left, m_coop_down_total); // COOP: down5
 

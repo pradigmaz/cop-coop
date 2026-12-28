@@ -717,6 +717,93 @@ function on_pmedres(actor_id, payload)
     notify_med_res(hid, good, iid, good and "ok" or "busy", pnick)
 end
 
+-- ---- COOP: down9 -- reviving takes time, like the help of an NPC in solo: the helper kneels (dinamit_1), the death timer stands, and only at the END the medkit
+-- is spent and the man stands up. Walking away or a hit stops it, the medkit stays. The lines are the voice lines of the stalkers, every machine plays them in the world.
+local REVIVE_MS = 5000
+local REVIVE_SETTLE_MS = 500   -- the host sees a client with a delay: the start point is taken after this pause
+local REVIVE_MOVE = 0.6        -- metres
+local revives = {}             -- HOST: downed id -> {helper, item, nick, t_fix, t_end, pos}
+local later = {}               -- HOST: lines to say later {t, id, kind, count}
+local voices = {}              -- every machine: speaker id -> the sound (the reference keeps it alive)
+
+local function voice_play(id, path)
+    local o = level.object_by_id(id)
+    if not o then return end
+    local p = o:position()
+    local s = sound_object(path)
+    voices[id] = s
+    s:play_at_pos(o, vector():set(p.x, p.y + 1.2, p.z))
+end
+
+-- HOST: the player says one of `count` lines; the voice goes by his id, so he keeps it
+local function voice_say(id, kind, count)
+    local path = "characters_voice\\human_0" .. tostring(1 + id % 3) .. "\\stalker\\help\\" .. kind .. "_" .. tostring(math.random(1, count))
+    coop_net.send("psay", tostring(id) .. "|" .. path)
+    local ok, err = pcall(voice_play, id, path)
+    if not ok then clog("[coop-pmenu] voice error: " .. tostring(err)) end
+end
+
+local function on_psay(payload)
+    if is_host() then return end
+    local id, path = string.match(payload or "", "^(%d+)|(.+)$")
+    if not id then return end
+    local ok, err = pcall(voice_play, tonumber(id), path)
+    if not ok then clog("[coop-pmenu] voice error: " .. tostring(err)) end
+end
+
+local function revive_stop(tid, r, why, code)
+    revives[tid] = nil
+    pcall(function() level.coop_help(r.helper, tid, 0) end)
+    clog("[coop-pmenu] revive stopped: " .. tostring(r.helper) .. " -> " .. tostring(tid) .. " reason=" .. why)
+    notify_med_res(r.helper, false, r.item, code or "busy", "")
+end
+
+local function revive_step(tid, r, now)
+    local giver, target = level.object_by_id(r.helper), level.object_by_id(tid)
+    if not giver or not target then return revive_stop(tid, r, "gone") end
+    if not is_alive(giver) or not is_alive(target) or is_down(r.helper) or not is_down(tid) then return revive_stop(tid, r, "state") end
+    if not level.coop_is_helping(r.helper) then return revive_stop(tid, r, "hit") end
+    if now >= r.t_fix then
+        if not r.pos then
+            r.pos = vector():set(giver:position())
+        elseif giver:position():distance_to(r.pos) > REVIVE_MOVE then
+            return revive_stop(tid, r, "moved", "far")
+        end
+    end
+    if now < r.t_end then return end
+    local item = level.object_by_id(r.item)
+    local parent = item and item:parent()
+    if not parent or parent:id() ~= r.helper then return revive_stop(tid, r, "item", "item") end
+    revives[tid] = nil
+    pcall(function() level.coop_help(r.helper, tid, 0) end)
+    if level.coop_revive(tid) then
+        clog("[coop-pmenu] revive done: " .. tostring(r.helper) .. " -> " .. tostring(tid))
+        notify_med_res(r.helper, true, r.item, "ok", r.nick)
+        later[#later + 1] = {t = now + 2000, id = tid, kind = "wounded_thanx\\thanx", count = 3}
+    end
+end
+
+-- called every frame by coop_actor.script; only the host has something to do here
+function tick()
+    if next(revives) == nil and #later == 0 then return end
+    if not is_host() then return end
+    local now = time_global()
+    for tid, r in pairs(revives) do
+        local ok, err = pcall(revive_step, tid, r, now)
+        if not ok then
+            revives[tid] = nil
+            clog("[coop-pmenu] ERROR in revive_step: " .. tostring(err))
+        end
+    end
+    for i = #later, 1, -1 do
+        local s = later[i]
+        if now >= s.t then
+            table.remove(later, i)
+            pcall(voice_say, s.id, s.kind, s.count)
+        end
+    end
+end
+
 -- HOST: a player (or the host himself) asks to give a medicine to another player
 function on_pheal(actor_id, payload)
     if not is_host() then return end
@@ -742,10 +829,14 @@ function on_pheal(actor_id, payload)
     if not is_med_section(sect) then return refuse("item") end
     if is_down(tid) then -- COOP: down2 -- revive: the host stands him up, the medkit of the helper is spent
         if is_down(actor_id) or string.sub(sect, 1, 6) ~= "medkit" then return refuse("item") end
-        local okr, res = pcall(function() return level.coop_revive(tid) end)
-        if not okr or not res then return refuse("busy") end
-        clog("[coop-pmenu] revive: " .. nick_of(giver) .. " (" .. tostring(actor_id) .. ") -> " .. nick_of(target) .. " (" .. tostring(tid) .. ") with " .. tostring(sect))
-        notify_med_res(actor_id, true, item_id, "ok", nick_of(target))
+        if revives[tid] then return refuse("busy") end -- COOP: down9
+        for _, r in pairs(revives) do if r.helper == actor_id then return refuse("busy") end end
+        local now = time_global()
+        local okh, res = pcall(function() return level.coop_help(actor_id, tid, REVIVE_MS / 1000) end)
+        if not okh or not res then return refuse("busy") end
+        revives[tid] = {helper = actor_id, item = item_id, nick = nick_of(target), t_fix = now + REVIVE_SETTLE_MS, t_end = now + REVIVE_MS}
+        voice_say(actor_id, "wounded\\medkit", 3)
+        clog("[coop-pmenu] revive start: " .. nick_of(giver) .. " (" .. tostring(actor_id) .. ") -> " .. nick_of(target) .. " (" .. tostring(tid) .. ") with " .. tostring(sect))
         return
     end
     clog("[coop-pmenu] help: " .. nick_of(giver) .. " (" .. tostring(actor_id) .. ") -> " .. nick_of(target) .. " (" .. tostring(tid) .. ") with " .. tostring(sect) .. " (item " .. tostring(item_id) .. ")")
@@ -785,6 +876,7 @@ coop_net.register_client("pheal", on_pheal)
 coop_net.register_client("pmedres", on_pmedres)
 coop_net.register("pmedfx", on_pmedfx)
 coop_net.register("pmedok", on_pmedok)
+coop_net.register("psay", on_psay) -- COOP: down9
 
 -- called by the ENGINE (CActor::ActorUse, ActorInput.cpp, COOP: pmenu3) when F is pressed while looking at a live other player in range
 local function use_player_impl(tid)

@@ -40,7 +40,7 @@ CBlend	*PlayMotionByParts(IKinematicsAnimated* sa, MotionID motion_ID, BOOL bMix
 void  CActor::Spin0Callback(CBoneInstance* B)
 {
 	CActor*	A			= static_cast<CActor*>(B->callback_param());	VERIFY	(A);
-	if (A->m_coop_down)	return; // COOP: down7 -- a knocked down body does not follow the mouse
+	if (A->CoopPosed())	return; // COOP: down7 -- a knocked down, helping or rising body does not follow the mouse
 
 	Fmatrix				spin;
 	float				bone_yaw	= angle_normalize_signed(A->r_torso.yaw - A->r_model_yaw - A->r_model_yaw_delta)*y_spin0_factor;
@@ -54,7 +54,7 @@ void  CActor::Spin0Callback(CBoneInstance* B)
 void  CActor::Spin1Callback(CBoneInstance* B)
 {
 	CActor*	A			= static_cast<CActor*>(B->callback_param());	VERIFY	(A);
-	if (A->m_coop_down)	return; // COOP: down7 -- a knocked down body does not follow the mouse
+	if (A->CoopPosed())	return; // COOP: down7 -- a knocked down, helping or rising body does not follow the mouse
 
 	Fmatrix				spin;
 	float				bone_yaw	= angle_normalize_signed(A->r_torso.yaw - A->r_model_yaw - A->r_model_yaw_delta)*y_spin1_factor;
@@ -68,7 +68,7 @@ void  CActor::Spin1Callback(CBoneInstance* B)
 void  CActor::ShoulderCallback(CBoneInstance* B)
 {
 	CActor*	A			= static_cast<CActor*>(B->callback_param());	VERIFY	(A);
-	if (A->m_coop_down)	return; // COOP: down7 -- a knocked down body does not follow the mouse
+	if (A->CoopPosed())	return; // COOP: down7 -- a knocked down, helping or rising body does not follow the mouse
 	Fmatrix				spin;
 	float				bone_yaw	= angle_normalize_signed(A->r_torso.yaw - A->r_model_yaw - A->r_model_yaw_delta)*y_shoulder_factor;
 	float				bone_pitch	= angle_normalize_signed(A->r_torso.pitch)*p_shoulder_factor;
@@ -81,7 +81,7 @@ void  CActor::ShoulderCallback(CBoneInstance* B)
 void  CActor::HeadCallback(CBoneInstance* B)
 {
 	CActor*	A			= static_cast<CActor*>(B->callback_param());	VERIFY	(A);
-	if (A->m_coop_down)	return; // COOP: down7 -- a knocked down body does not follow the mouse
+	if (A->CoopPosed())	return; // COOP: down7 -- a knocked down, helping or rising body does not follow the mouse
 	Fmatrix				spin;
 	float				bone_yaw	= angle_normalize_signed(A->r_torso.yaw - A->r_model_yaw - A->r_model_yaw_delta)*y_head_factor;
 	float				bone_pitch	= angle_normalize_signed(A->r_torso.pitch)*p_head_factor;
@@ -434,9 +434,10 @@ void CActor::g_SetAnimation( u32 mstate_rl )
 	// COOP: down1 -- a knocked down actor crawls, the whole body plays one clip
 	{
 		IKinematicsAnimated* ka = Visual()->dcast_PKinematicsAnimated();
-		if (m_coop_down)
+		if (CoopPosed()) // COOP: down9 -- crawl, the help of an NPC (dinamit_1) or standing up (wounded_to_idle_0)
 		{
-			LPCSTR clip = (mstate_rl & mcFwd) ? "coop_crawl_fwd" : (mstate_rl & mcBack) ? "coop_crawl_back" :
+			LPCSTR clip = !m_coop_down ? (m_coop_help_left > 0.f ? "dinamit_1" : "wounded_to_idle_0") :
+				(mstate_rl & mcFwd) ? "coop_crawl_fwd" : (mstate_rl & mcBack) ? "coop_crawl_back" :
 				(mstate_rl & mcLStrafe) ? "coop_crawl_l" : (mstate_rl & mcRStrafe) ? "coop_crawl_r" : "coop_crawl_idle";
 			MotionID m = ka->ID_Cycle_Safe(clip);
 			if (!m.valid())
@@ -445,7 +446,9 @@ void CActor::g_SetAnimation( u32 mstate_rl )
 			{
 				if (m_current_legs != m)
 				{
-					ka->PlayCycle(m);
+					CBlend* coop_blend = ka->PlayCycle(m);
+					if (coop_blend && !m_coop_down && m_coop_help_left > 0.f && m_coop_help_time > 0.f)
+						coop_blend->speed = coop_blend->timeTotal / m_coop_help_time; // COOP: down9 -- the 7 s clip of the NPC fits our time
 					m_current_legs = m;
 					m_current_torso.invalidate();
 					m_current_head.invalidate();

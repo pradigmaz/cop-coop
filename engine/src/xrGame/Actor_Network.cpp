@@ -505,6 +505,8 @@ BOOL CActor::net_Spawn		(CSE_Abstract* DC)
 	m_coop_down = m_coop_down_dying = m_coop_down_hands = m_coop_down_anim = m_coop_down_gsent = false; // COOP: down1
 	m_coop_down_gsince = 0;
 	m_coop_down_left = 0.f;
+	m_coop_help_left = m_coop_help_time = m_coop_held_left = m_coop_getup_left = 0.f; // COOP: down9
+	m_coop_down_fx = false;
 	m_sndShockEffector	= nullptr;
 /*	m_followers			= nullptr;*/
 	if (m_pPhysicsShell)

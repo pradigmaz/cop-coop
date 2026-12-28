@@ -58,7 +58,7 @@ void CActor::IR_OnKeyboardPress(int cmd)
 	}
 
 	// COOP: down1 -- a knocked down player can only look around and crawl
-	if (m_coop_down)
+	if (CoopPosed()) // COOP: down9
 		return;
 
 	switch (cmd)
@@ -265,7 +265,7 @@ void CActor::IR_OnKeyboardPress(int cmd)
 
 void CActor::IR_OnMouseWheel(int direction)
 {
-	if (m_coop_down) return; // COOP: down1
+	if (CoopPosed()) return; // COOP: down1
 	if(hud_adj_mode)
 	{
 		g_player_hud->tune({ 0.f,0.f,float(direction) });
@@ -376,8 +376,10 @@ void CActor::IR_OnKeyboardHold(int cmd)
 #endif //DEBUG
 
 	// COOP: down1
-	if (m_coop_down && cmd != kFWD && cmd != kBACK && cmd != kL_STRAFE && cmd != kR_STRAFE && cmd != kUP && cmd != kDOWN &&
+	if (CoopPosed() && cmd != kFWD && cmd != kBACK && cmd != kL_STRAFE && cmd != kR_STRAFE && cmd != kUP && cmd != kDOWN &&
 		cmd != kLEFT && cmd != kRIGHT && cmd != kCAM_ZOOM_IN && cmd != kCAM_ZOOM_OUT)
+		return;
+	if (m_coop_getup_left > 0.f && (cmd == kFWD || cmd == kBACK || cmd == kL_STRAFE || cmd == kR_STRAFE)) // COOP: down9 -- no walking while standing up
 		return;
 
 	if (IsWaunded)

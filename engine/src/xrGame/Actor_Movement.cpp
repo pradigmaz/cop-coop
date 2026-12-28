@@ -511,7 +511,7 @@ void CActor::g_Orientate	(u32 mstate_rl, float dt)
 
 	float scale_yaw_offset = 1.0f;
 
-	if(cam_active == eacFirstEye && g_player_hud && g_player_hud->m_legs_model) {
+	if(this == Actor() && cam_active == eacFirstEye && g_player_hud && g_player_hud->m_legs_model) { // COOP: diag1 -- other players turn their whole body, the small turn is for own first person legs only
 	 	scale_yaw_offset = 0.15f;
 	}
 
@@ -650,6 +650,12 @@ void CActor::g_cl_Orientate	(u32 mstate_rl, float dt)
 	
 	if (eacLookAt == cam_active && inventory().GetActiveSlot() == NO_ACTIVE_SLOT)
 		r_torso.pitch = 0;
+
+	if (m_coop_help_left > 0.f || m_coop_getup_left > 0.f) // COOP: down9 -- kneeling or standing up: the body keeps facing one way
+	{
+		mstate_real &= ~mcTurn;
+		return;
+	}
 
 	// если есть движение - выровнять модель по камере
 	if(mstate_rl & mcAnyMove || (g_player_hud && g_player_hud->m_legs_model)) {

@@ -412,6 +412,15 @@ public:
 	float					m_coop_down_total = 0.f;
 	u32						m_coop_down_sync = 0;		// COOP: down4 -- host: time of the last repeat of the state
 	EActorCameras			m_coop_down_cam = eacFirstEye;	// own actor: the view to give back after a revive
+	// COOP: down9 -- helping a knocked down partner and standing up after it
+	float					m_coop_help_left = 0.f;		// seconds this actor still kneels next to a downed partner
+	float					m_coop_help_time = 0.f;		// length of the help, the clip is fitted into it
+	float					m_coop_held_left = 0.f;		// downed: somebody is helping, the death timer stands
+	float					m_coop_getup_left = 0.f;	// seconds of the stand up clip after a revive
+	bool					m_coop_down_fx = false;		// own actor: the picture of the knockdown is on
+	bool					CoopHelping() const { return m_coop_help_left > 0.f; }
+	bool					CoopPosed() const { return m_coop_down || m_coop_help_left > 0.f || m_coop_getup_left > 0.f; }
+	void					CoopSetHelp(float seconds);
 	bool					CoopDowned() const { return m_coop_down; }
 	bool					CoopDownDying() const { return m_coop_down_dying; }
 	float					CoopDownLeft() const { return m_coop_down_left; }

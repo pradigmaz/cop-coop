@@ -923,6 +923,30 @@ static bool coop_revive(int actor_id)
 	return true;
 }
 
+// COOP: down9 -- level.coop_help(helper_id, target_id, seconds): HOST only. seconds > 0: the helper kneels by the downed man and his death timer stands; 0: stop
+static bool coop_help(int helper_id, int target_id, float seconds)
+{
+	if (!OnServer())
+		return false;
+	CActor* helper = coop_down_actor(helper_id);
+	CActor* target = coop_down_actor(target_id);
+	if (helper)
+	{
+		helper->CoopSetHelp(seconds);
+		helper->CoopDownSend(5, seconds);
+	}
+	if (target && target->CoopDowned())
+		target->CoopDownSend(6, seconds);
+	return helper && target;
+}
+
+// COOP: down9 -- level.coop_is_helping(actor_id): false after a hit has stopped the help
+static bool coop_is_helping(int actor_id)
+{
+	CActor* actor = coop_down_actor(actor_id);
+	return actor && actor->CoopHelping();
+}
+
 // COOP: med1 -- level.coop_med_consume(item_id): on the machine of the HELPER (the owner of the item): one use is spent, the item is destroyed when empty. false = no such item in MY inventory.
 // COOP: med5 -- now level.coop_med_consume(item_id, helper_id) works on ANY machine: only the machine that OWNS the item (Local()) can destroy it (GE_DESTROY is checked on the server by owner),
 // the other machines only keep the counters in step. The host calls it for the item of a client helper, the helper's own machine calls it too.
@@ -2352,6 +2376,8 @@ void CLevel::script_register(lua_State *L)
 		def("coop_med_consume",				coop_med_consume), // COOP: med1
 		def("coop_is_down",					coop_is_down), // COOP: down2
 		def("coop_revive",					coop_revive), // COOP: down2
+		def("coop_help",					coop_help), // COOP: down9
+		def("coop_is_helping",				coop_is_helping), // COOP: down9
 		def("coop_item_to_ruck",				coop_item_to_ruck), // COOP: swap1
 		def("coop_max_carry",					coop_max_carry), // COOP: swap3
 		def("coop_swap_open",					coop_swap_open), // COOP: swap5
