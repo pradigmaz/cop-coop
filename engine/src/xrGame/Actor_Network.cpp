@@ -20,6 +20,7 @@
 #include "InfoPortion.h"
 #include "alife_registry_wrappers.h"
 #include "../Include/xrRender/Kinematics.h"
+#include "../Include/xrRender/KinematicsAnimated.h" // COOP: down10
 #include "client_spawn_manager.h"
 #include "Hit.h"
 #include "PHDestroyable.h"
@@ -968,6 +969,11 @@ void CActor::OnChangeVisual()
 	{
 		return;
 	}
+
+	// COOP: down10 -- our crawl clips live in their own small file (meshes\actors\coop_crawl.omf) that is added to the model of every player,
+	// the animation files of the game stay untouched. No file = no crash, a downed player lies in the vanilla wounded pose.
+	if (!IsGameTypeSingle() && !V->ID_Cycle_Safe("coop_crawl_idle").valid() && FS.exist("$game_meshes$", "actors\\coop_crawl.omf"))
+		V->append_motion_from_path(cNameVisual().c_str(), "actors\\coop_crawl");
 
 	CheckExo();
 

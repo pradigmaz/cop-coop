@@ -23,6 +23,8 @@ $rel = @(
     'gamedata\levels\pripyat_full\level.game',
     # COOP: local-player actor binder (watch, exo HUD, solo update callbacks) + its config
     'gamedata\scripts\coop_actor.script',
+    # COOP: down10 -- our crawl animations only (xrGame adds them to the player model); the animation files of the game are NOT shipped
+    'gamedata\meshes\actors\coop_crawl.omf',
     # 'gamedata\scripts\coop_winter.script', # COOP: winter adapters are postponed (install patch_coop_winter1.ps1 first, then uncomment)
     # COOP: Lua channel host <-> client (stash marks, tips, box search); used by the patched pf_dynamic_stashes.script (apply_coop_patch.ps1, edit 9)
     'gamedata\scripts\coop_net.script',
