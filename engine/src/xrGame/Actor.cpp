@@ -1072,11 +1072,14 @@ void coop_down_restore_later(LPCSTR nick, u16 body)
 	if (coop_down_rec* r = coop_down_find(nick))
 	{
 		r->body = body;
-		r->at = Device.dwTimeGlobal + 1000;
+		r->at = Device.dwTimeGlobal + 500; // COOP: down6 (was 1000)
 	}
 }
 
 void coop_down_world_reset() { coop_down_mem().clear(); }
+
+// COOP: down6 -- game_sv_freemp: this player has to lie down again, do not wait long with his join
+bool coop_down_waiting(LPCSTR nick) { return coop_down_find(nick) != nullptr; }
 
 // for coop_saves.script: lines "nick <tab> seconds left <tab> seconds total"
 LPCSTR coop_down_mem_get()

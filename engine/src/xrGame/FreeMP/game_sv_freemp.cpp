@@ -260,6 +260,7 @@ extern void coop_time_forget(); // COOP: worldfix1
 void coop_down_latch(); // COOP: down2 (Actor.cpp)
 void coop_down_restore_later(LPCSTR nick, u16 body); // COOP: down5
 void coop_down_world_reset(); // COOP: down5
+bool coop_down_waiting(LPCSTR nick); // COOP: down6
 
 void game_sv_freemp::Create(shared_str& options)
 {
@@ -3146,6 +3147,7 @@ namespace coop_prec
         u32 client_id;
         u32 due;
         u32 tries;
+        bool down_checked; // COOP: down6
     };
     static const u32 JOIN_DELAY_MS = 3000;
     static const u32 JOIN_TRIES = 15; // one try per second
@@ -3205,6 +3207,7 @@ namespace coop_prec
         e->client_id = cl->ID.value();
         e->due = Device.dwTimeGlobal + (u32)g_coop_join_delay; // COOP: rec4a2 (was the constant JOIN_DELAY_MS)
         e->tries = 0;
+        e->down_checked = false; // COOP: down6
     }
 
     // COOP: seatsave1 -- find the car of the record (same id and section, else the nearest car of that section) and tell the machine of the player to sit down
@@ -3344,6 +3347,12 @@ namespace coop_prec
                 return;
             for (u32 i = 0; i < p.size();)
             {
+                if (!p[i].down_checked) // COOP: down6 -- game thread: a player who left while down joins after 1 s
+                {
+                    p[i].down_checked = true;
+                    if (::coop_down_waiting(p[i].nick) && p[i].due > Device.dwTimeGlobal + 1000)
+                        p[i].due = Device.dwTimeGlobal + 1000;
+                }
                 if (Device.dwTimeGlobal >= p[i].due)
                 {
                     due.push_back(p[i]);
