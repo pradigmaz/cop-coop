@@ -2417,7 +2417,7 @@ LPCSTR GetActorMaterialPairName()
 // COP_ENGINE_PATCH: COP-ENG-329 - scoped to the live character controller.
 static bool set_scene_occupant(CScriptGameObject* object, bool occupied)
 {
-	if (!object || !g_pGameLevel || !physics_world() || physics_world()->Processing() || !IsGameTypeSingle())
+	if (!object || !g_pGameLevel || !physics_world() || physics_world()->Processing() || !IsGameTypeSingleCompatible())
 		return false;
 	auto* npc = object->object().cast_stalker();
 	if (!npc || !npc->g_Alive() || !npc->character_physics_support())

@@ -110,7 +110,7 @@ BOOL CHangingLamp::net_Spawn(CSE_Abstract* DC)
 	light_render->set_volumetric(!!lamp->flags.is(CSE_ALifeObjectHangingLamp::flVolumetric));
 	light_render->set_type	(lamp->flags.is(CSE_ALifeObjectHangingLamp::flTypeSpot)?IRender_Light::SPOT:IRender_Light::POINT);
 	// COP_ENGINE_PATCH: COP-ENG-329 - light parameters also apply to built fixtures in prior saves.
-	if (IsGameTypeSingle() && READ_IF_EXISTS(pSettings, r_bool, cNameSect(), "static_fixture", false))
+	if (IsGameTypeSingleCompatible() && READ_IF_EXISTS(pSettings, r_bool, cNameSect(), "static_fixture", false))
 	{
 		lamp->range = READ_IF_EXISTS(pSettings, r_float, cNameSect(), "fixture_range", lamp->range);
 		if (pSettings->line_exist(cNameSect(), "fixture_cone"))

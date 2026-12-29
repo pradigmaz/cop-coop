@@ -110,7 +110,7 @@ bool CPHSkeleton::Spawn(CSE_Abstract *D)
 		}
 		// COP_ENGINE_PATCH: COP-ENG-329 - ignore rigid-body state from older
 		// saves. Keep the saved object transform and normal ALife packet layout.
-		if (K && IsGameTypeSingle() && READ_IF_EXISTS(pSettings, r_bool, obj->cNameSect(), "static_fixture", false))
+		if (K && IsGameTypeSingleCompatible() && READ_IF_EXISTS(pSettings, r_bool, obj->cNameSect(), "static_fixture", false))
 		{
 			if (po->_flags.test(CSE_PHSkeleton::flSavedData))
 			{

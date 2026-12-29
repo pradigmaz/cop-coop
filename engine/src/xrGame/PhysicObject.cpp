@@ -572,7 +572,7 @@ net_updatePhData* CPhysicObject::NetSync()
 
 void CPhysicObject::net_Export			(NET_Packet& P) 
 {	
-	if (this->H_Parent() || IsGameTypeSingle()) 
+	if (this->H_Parent() || IsGameTypeSingle() || !PPhysicsShell()) 
 	{
 		P.w_u8				(0);
 		return;
