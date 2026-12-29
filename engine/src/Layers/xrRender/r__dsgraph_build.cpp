@@ -5,12 +5,17 @@
 #include "../../xrEngine/Fmesh.h"
 #include "../../xrEngine/IRenderable.h"
 #include "../../xrEngine/IGame_Persistent.h"
-#include "../../xrEngine/Environment.h"
+#include "PFVisualRange.h"
 
 #include "FLOD.h"
 #include "InteriorWeatherRange.h"
 #include "ParticleGroup.h"
 #include "FTreeVisual.h"
+#if RENDER==R_R4
+#include "../xrRenderPC_R4/PFStaticScene.h"
+namespace PFStaticScene { static xr_vector<dxRender_Visual*>* forwardQueue = nullptr; }
+#endif
+
 
 using	namespace R_dsgraph;
 
@@ -49,8 +54,8 @@ ICF bool ExperimentalFarViewRejectDynamic(float distSQ, float radius)
 		return false;
 
 	// The toggle is a one-click recommended profile: never raise a lower user
-	// budget, but cap higher saved values at the requested 0.5 equivalent.
-	const float detail_budget_factor = (psFarViewProfile == 0) ? ps_r4_full_detail_distance_scale : _min(psVisDistance, 0.5f);
+	// budget, but cap higher saved values according to the active profile.
+	const float detail_budget_factor = PFFarViewDetailFactor(psFarViewProfile, psVisDistance, ps_r4_full_detail_distance_scale);
 	// COP_ENGINE_PATCH: COP-ENG-010
 	// COP_ENGINE_PATCH: COP-ENG-013
 	// Camera extensions must not expand the expensive full-detail radius.
@@ -74,7 +79,7 @@ ICF bool ExperimentalFarViewRejectStatic(float distSQ, float radius, float ssa, 
 	// COP_ENGINE_PATCH: COP-ENG-013
 	const float optimized_far_plane = _max(1.f,
 		far_plane - PFFarViewCameraExtension(psFarViewProfile));
-	const float detail_budget_factor = (psFarViewProfile == 0) ? ps_r4_full_detail_distance_scale : _min(psVisDistance, 0.5f);
+	const float detail_budget_factor = PFFarViewDetailFactor(psFarViewProfile, psVisDistance, ps_r4_full_detail_distance_scale);
 	const float full_detail_distance = optimized_far_plane * detail_budget_factor;
 	const float nearest_distance = _sqrt(distSQ) - radius;
 
@@ -82,19 +87,9 @@ ICF bool ExperimentalFarViewRejectStatic(float distSQ, float radius, float ssa, 
 	// visual weather fog, including authored LOD impostors. Bounding-sphere near
 	// edges remain visible until the whole visual is hidden by fog.
 	// COP_ENGINE_PATCH: COP-ENG-014
-	// Match the early static cutoff to the shader-visible 0.65 fog range.
-	float visual_fog_near = 0.f;
-	float visual_fog_far = 0.f;
-	// COP_ENGINE_PATCH: COP-ENG-017
-	// COP_ENGINE_PATCH: COP-ENG-018
-	if (!PFFarViewAbsoluteVisualFog(psFarViewProfile, visual_fog_near, visual_fog_far))
-	{
-		visual_fog_far = g_pGamePersistent->Environment().CurrentEnv->fog_far *
-			PFFarViewDistanceScale(psFarViewProfile) +
-			PFFarViewFogExtension(psFarViewProfile);
-	}
-	if (PFFarViewHasVisualFog(psFarViewProfile) && nearest_distance >=
-		_min(far_plane, visual_fog_far))
+	// COP_ENGINE_PATCH: COP-ENG-350
+	const PFVisualRange range(psFarViewProfile, far_plane, g_pGamePersistent->Environment().CurrentEnv->fog_far);
+	if (PFFarViewHasVisualFog(psFarViewProfile) && nearest_distance >= range.limit)
 		return true;
 
 	if (visual_type == MT_LOD || nearest_distance <= _max(100.f, full_detail_distance))
@@ -299,6 +294,11 @@ void R_dsgraph_structure::r_dsgraph_insert_static	(dxRender_Visual *pVisual)
 
 	// Select shader
 	ShaderElement*		sh		= RImplementation.rimp_select_sh_static(pVisual,distSQ);
+#if RENDER==R_R4
+    if (PFStaticScene::forwardQueue && ((sh && sh->flags.iPriority / 2 == 1) ||
+        (sh_d && sh_d->flags.bDistort && sh_d->flags.iPriority / 2 == 1)))
+        PFStaticScene::forwardQueue->push_back(pVisual);
+#endif
 	if (0==sh)								return;
 	if (!pmask[sh->flags.iPriority/2])		return;
 
@@ -764,3 +764,7 @@ void CRender::add_Static(dxRender_Visual *pVisual, u32 planes)
 		break;
 	}
 }
+
+#if RENDER==R_R4
+#include "../xrRenderPC_R4/PFStaticScene.inl"
+#endif
