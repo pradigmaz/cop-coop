@@ -633,6 +633,10 @@ function coop_actor_binder:become_local()
     coop_restore_input("local actor bound") -- COOP: surge fix
     coop_surge_reset() -- COOP: surge effects (3a)
     pcall(function() coop_irc.on_coop_enter() end) -- COOP: irc1 (K0): the IRC chat switches to the coop profile (once per coop session)
+    pcall(function() coop_net.rkt_on_local_actor() end)
+    if alife() ~= nil then
+        pcall(function() if pf_echo_hijack and pf_echo_hijack.coop_bind_actor then pf_echo_hijack.coop_bind_actor(self.object) end end)
+    end
 end
 
 -- COOP: host only. (1) The stash manager is driven by the player, not by the solo hero (it also runs from bind_stalker while the hero exists; it is throttled and idempotent).
@@ -701,6 +705,8 @@ local function coop_host_tick()
     pcall(pf_dynamic_stashes.update)
     pcall(function() coop_talk.host_tick() end) -- COOP: talk1 (the shared dialog with a story NPC: patches the Guide actions, heartbeat, end conditions)
     pcall(function() coop_task.host_tick() end) -- COOP: tasks1 (the tasks of the host are common: the changes and the full list go to the clients)
+    pcall(function() coop_net.rkt_host_tick() end)
+    pcall(function() coop_net.echo_host_tick() end)
     local hero_online = true -- if the check fails we assume the hero is online (his own loop runs, ours must not)
     pcall(function() hero_online = (level.object_by_id(0) ~= nil) end)
     if not hero_online then pcall(function() coop_sim.ensure() end) end -- COOP: sim hunters: the hero target follows the nearest alive player (host only, hero offline)
@@ -825,6 +831,8 @@ function coop_actor_binder:update(delta)
     pcall(function() coop_net.skad_slow_tick() end) -- COOP: skad7 (a client: the safety end of the slow motion of the Skadovsk scene)
     pcall(function() coop_skad.tick() end) -- COOP: skad9 (the Skadovsk story for every player: pelengators, gear, health floor, models)
     pcall(function() coop_net.bag_tick() end) -- COOP: bag1 (the backpack of a client: repacking and the map mark)
+    pcall(function() coop_net.rkt_client_tick() end)
+    pcall(function() coop_net.echo_client_tick() end)
     if alife() == nil then -- COOP: talk3 (a client: the sound queue of the news. xr_sound.update calls the theme callback, it reads db.storage of the actor, a client has none: the callback fails, the queue entry stays and NO later sound plays. We finish the sound ourselves and always free the queue)
         pcall(function()
             local aid = self.object:id()

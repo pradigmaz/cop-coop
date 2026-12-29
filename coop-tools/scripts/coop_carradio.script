@@ -36,7 +36,15 @@ end
 local function on_set(actor_id, payload)
     local id, s = parse(payload)
     local own = id and pf_vehicle_radio.state(id) -- nil if it is not a car
-    if own then apply(own, s) end
+    if own then
+        local reset_seq = (own.collection ~= s.collection) or (own.play_order ~= s.play_order)
+        apply(own, s)
+        if reset_seq then
+            own.shuffle_tracks = nil
+            own.radio_history = { own.track or 1 }
+            own.radio_history_pos = 1
+        end
+    end
 end
 
 -- client: the state of the host
@@ -58,10 +66,12 @@ local function install_client()
         end }
     end
     radio.pf_hf_media = setmetatable({ update_radio = function(object, binder, own, position, relative, listener_position)
-        local copy = {}
-        for k, v in pairs(own) do copy[k] = v end
-        copy.repeat_track = true -- only the host chooses the next track
-        return media.update_radio(object, binder, copy, position, relative, listener_position)
+        local saved = own.repeat_track
+        own.repeat_track = true -- only the host chooses the next track
+        local ok, err = pcall(media.update_radio, object, binder, own, position, relative, listener_position)
+        own.repeat_track = saved
+        if not ok then error(err, 0) end
+        return err
     end }, { __index = media })
 end
 

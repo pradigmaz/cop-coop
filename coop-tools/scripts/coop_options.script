@@ -320,9 +320,8 @@ function install()
 		self.dlg_coop:SetValues(true, true, true, AUTOSAVE_DEFAULT, RECPERIOD_DEFAULT, 0, true, DOWNTIME_DEFAULT)
 	end
 
-	local accept = options.OnBtnAccept
-	function options:OnBtnAccept(...)
-		if self.tab:GetActiveId() ~= tab_id then return accept(self, ...) end
+	local function apply_coop_values(self, save_cfg)
+		if not self.dlg_coop then return end
 		local console = get_console()
 		console:execute(cmd_nametags .. (self.dlg_coop:GetNametags() and " 1" or " 0"))
 		console:execute(cmd_carfov .. (self.dlg_coop:GetCarFov() and " 1" or " 0")) -- COOP: seats6
@@ -335,13 +334,27 @@ function install()
 		if self.dlg_coop:HasSwapWnd() then -- COOP: swap5
 			pcall(function() coop_settings.set_int(key_swapwnd, self.dlg_coop:GetSwapWnd()) end)
 		end
-		console:execute("cfg_save")
+		if save_cfg then console:execute("cfg_save") end
 		pcall(function() coop_settings.set_bool(key_furnghost, self.dlg_coop:GetFurnGhost()) end) -- COOP: furnghost3: one error must not keep the window open
+	end
+
+	local accept = options.OnBtnAccept
+	function options:OnBtnAccept(...)
+		if rawget(_G, "pf_options_apply") ~= nil then
+			apply_coop_values(self, false)
+			return accept(self, ...)
+		end
+		if self.tab:GetActiveId() ~= tab_id then return accept(self, ...) end
+		apply_coop_values(self, true)
 		close_dialog(self)
 	end
 
 	local cancel = options.OnBtnCancel
 	function options:OnBtnCancel(...)
+		if rawget(_G, "pf_options_apply") ~= nil then
+			if self.dlg_coop then set_all_values(self) end
+			return cancel(self, ...)
+		end
 		if self.tab:GetActiveId() ~= tab_id then return cancel(self, ...) end
 		set_all_values(self)
 		close_dialog(self)

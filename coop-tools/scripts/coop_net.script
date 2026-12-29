@@ -1283,3 +1283,358 @@ register_client("skadradio_req", function(actor_id, payload)
         pf_skad_radio.coop_broadcast(id)
     end
 end)
+
+-- COOP: Raketa static masks, scene occupants, and host-only puppet props (hideobj).
+local RKT_DECK_MASKS = { "raketa_counter", "raketa_seats", "raketa_crates", "raketa_radio" }
+local rkt_h_next, rkt_h_hb, rkt_req_at = 0, 0, -100000
+local rkt_h_mask, rkt_h_occ = nil, nil
+local rkt_c_next, rkt_req_next, rkt_got = 0, 0, false
+local rkt_mask_d, rkt_mask_m = nil, nil
+local rkt_occ_want, rkt_occ_applied = {}, {}
+
+local hide_set, hide_h_last, hide_h_hb = {}, nil, 0
+local hide_want, hide_done = {}, {}
+
+local function rkt_collect_occ()
+    local ids = {}
+    for id, st in pairs(db.storage or {}) do
+        if type(st) == "table" and (st.raketa_occupied or st.rkt_checked ~= nil) then
+            local obj = st.object or level.object_by_id(id)
+            if obj then
+                local ok, alive = pcall(function() return obj:alive() end)
+                if ok and alive then ids[#ids + 1] = id end
+            end
+        end
+    end
+    table.sort(ids)
+    return table.concat(ids, ",")
+end
+
+local function hide_collect_and_prune()
+    local sim = alife()
+    local ids = {}
+    if sim then
+        for id in pairs(hide_set) do
+            if sim:object(id, true) then
+                ids[#ids + 1] = id
+            else
+                hide_set[id] = nil
+            end
+        end
+    end
+    table.sort(ids)
+    return table.concat(ids, ",")
+end
+
+function hide_put(id)
+    if alife() == nil then return end
+    local nid = tonumber(id)
+    if not nid or hide_set[nid] then return end
+    hide_set[nid] = true
+    local s = hide_collect_and_prune()
+    hide_h_last, hide_h_hb = s, time_global()
+    send("hideobj", s)
+end
+
+function hide_del(id)
+    if alife() == nil then return end
+    local nid = tonumber(id)
+    if not nid or not hide_set[nid] then return end
+    hide_set[nid] = nil
+    local s = hide_collect_and_prune()
+    hide_h_last, hide_h_hb = s, time_global()
+    send("hideobj", s)
+end
+
+function rkt_host_tick()
+    if alife() == nil then return end
+    local now = time_global()
+    if now < rkt_h_next then return end
+    rkt_h_next = now + 1000
+    local hb = (now - rkt_h_hb >= 5000)
+    if level.static_mask_hidden then
+        local d = level.static_mask_hidden("raketa_counter") and 1 or 0
+        local m = level.static_mask_hidden("raketa_motor") and 1 or 0
+        local ms = tostring(d) .. ";" .. tostring(m)
+        if ms ~= rkt_h_mask or hb then
+            rkt_h_mask = ms
+            send("rktmask", ms)
+        end
+        local os = rkt_collect_occ()
+        if os ~= rkt_h_occ or hb then
+            rkt_h_occ = os
+            send("rktocc", os)
+        end
+    end
+    local hs = hide_collect_and_prune()
+    if hs ~= hide_h_last or (now - hide_h_hb >= 5000) then
+        hide_h_last, hide_h_hb = hs, now
+        send("hideobj", hs)
+    end
+    if hb then rkt_h_hb = now end
+end
+
+register_client("rktmask_req", function(actor_id, payload)
+    if alife() == nil then return end
+    local now = time_global()
+    if now - rkt_req_at < 1000 then return end
+    rkt_req_at = now
+    if level.static_mask_hidden then
+        local d = level.static_mask_hidden("raketa_counter") and 1 or 0
+        local m = level.static_mask_hidden("raketa_motor") and 1 or 0
+        rkt_h_mask = tostring(d) .. ";" .. tostring(m)
+        send("rktmask", rkt_h_mask)
+        rkt_h_occ = rkt_collect_occ()
+        send("rktocc", rkt_h_occ)
+    end
+    hide_h_last = hide_collect_and_prune()
+    send("hideobj", hide_h_last)
+end)
+
+register("rktmask", function(payload)
+    if alife() ~= nil then return end
+    local d, m = string.match(payload or "", "^([01]);([01])$")
+    if not d then return end
+    rkt_mask_d = (d == "1")
+    rkt_mask_m = (m == "1")
+    rkt_got = true
+end)
+
+register("rktocc", function(payload)
+    if alife() ~= nil then return end
+    local want = {}
+    for s in string.gmatch(payload or "", "%d+") do
+        local id = tonumber(s)
+        if id then want[id] = true end
+    end
+    rkt_occ_want = want
+end)
+
+register("hideobj", function(payload)
+    if alife() ~= nil then return end
+    local want = {}
+    for s in string.gmatch(payload or "", "%d+") do
+        local id = tonumber(s)
+        if id then want[id] = true end
+    end
+    hide_want = want
+end)
+
+-- COOP: Raketa bar radio sync (same pattern as skadradio).
+function rkt_radio(id, on, bartender)
+    if alife() == nil or not id then return end
+    send("rktradio", string.format("%d;%d;%s", id, on and 1 or 0, tostring(bartender or "")))
+end
+
+register("rktradio", function(payload)
+    if alife() ~= nil or not db.actor then return end
+    local ids, on_s, bartender = string.match(payload or "", "^([^;]*);([^;]*);?(.*)$")
+    local id = tonumber(ids)
+    if not id then return end
+    if pf_rkt_room and pf_rkt_room.coop_apply then
+        pf_rkt_room.coop_apply(id, on_s == "1", bartender)
+    end
+end)
+
+register_client("rktradio_use", function(actor_id, payload)
+    if alife() == nil then return end
+    local id = tonumber(payload)
+    if not id then return end
+    local obj = level.object_by_id(id)
+    if not obj or obj:section() ~= "pf_rkt_receiver" then return end
+    local pl = actor_id and level.object_by_id(actor_id)
+    if not pl or not pl:alive() or pl:position():distance_to(obj:position()) > 8 then return end
+    if pf_rkt_room and pf_rkt_room.coop_toggle then
+        pf_rkt_room.coop_toggle(id)
+    end
+end)
+
+register_client("rktradio_req", function(actor_id, payload)
+    if alife() == nil then return end
+    local id = tonumber(payload)
+    if not id then return end
+    if pf_rkt_room and pf_rkt_room.coop_broadcast then
+        pf_rkt_room.coop_broadcast(id)
+    end
+end)
+
+-- COOP: Echo raid sync (echoraid).
+local echo_h_next, echo_h_hb, echo_h_last = 0, 0, nil
+local echo_c = { active = false, car_id = nil, locked = false, bound = false, run = nil }
+local echo_patched = false
+
+local function echo_patch_client()
+    if echo_patched or alife() ~= nil then return end
+    if type(pf_echo_raid) ~= "table" then return end
+    echo_patched = true
+    local orig_busy = pf_echo_raid.radio_busy
+    local orig_locked = pf_echo_raid.locked
+    pf_echo_raid.radio_busy = function(id)
+        if echo_c.active and echo_c.car_id == id then return true end
+        return orig_busy and orig_busy(id) or false
+    end
+    pf_echo_raid.locked = function(id)
+        if echo_c.active and echo_c.locked and (not id or echo_c.car_id == id) then return true end
+        return orig_locked and orig_locked(id) or false
+    end
+end
+
+local function echo_client_reset()
+    if echo_c.bound and echo_c.car_id then
+        local v = level.object_by_id(echo_c.car_id)
+        if v then pcall(function() v:set_nonscript_usable(true) end) end
+    end
+    if echo_c.active and pf_echo_score and pf_echo_score.reset then
+        pcall(pf_echo_score.reset)
+    end
+    echo_c = { active = false, car_id = nil, locked = false, bound = false, run = nil }
+end
+
+function echo_host_tick()
+    if alife() == nil or type(pf_echo_raid) ~= "table" or type(pf_echo_raid.status) ~= "function" then return end
+    local now = time_global()
+    if now < echo_h_next then return end
+    echo_h_next = now + 500
+    local ok, st = pcall(pf_echo_raid.status)
+    if not ok or type(st) ~= "table" then return end
+    local active = st.phase ~= nil and st.phase ~= "departure" and not st.score_done and st.id ~= nil
+    local msg
+    if active then
+        msg = string.format("%d;%s;%d;%d;%d",
+            tonumber(st.id) or 0,
+            tostring(st.track_id or "justice"),
+            math.floor(tonumber(st.score_ms) or 0),
+            st.locked and 1 or 0,
+            st.phase == "outro" and 1 or 0)
+    else
+        msg = "0"
+    end
+    local hb = active and (now - echo_h_hb >= 2000)
+    if msg ~= echo_h_last or hb then
+        echo_h_last = msg
+        echo_h_hb = now
+        send("echoraid", msg)
+    end
+end
+
+register("echoraid", function(payload)
+    if alife() ~= nil then return end
+    echo_patch_client()
+    if not payload or payload == "0" then
+        echo_client_reset()
+        return
+    end
+    local cid_s, tid, sms_s, lck_s, out_s = string.match(payload, "^(%d+);([^;]+);(%d+);([01]);([01])$")
+    local cid, sms = tonumber(cid_s), tonumber(sms_s)
+    if not cid or not sms then return end
+    if echo_c.active and echo_c.car_id ~= cid then
+        echo_client_reset()
+    end
+    local phase = (out_s == "1") and "outro" or "combat"
+    if not echo_c.run then
+        echo_c.run = { id = cid, track_id = tid, score_ms = sms, phase = phase, score_done = false }
+    else
+        echo_c.run.track_id = tid
+        echo_c.run.phase = phase
+        if math.abs((echo_c.run.score_ms or 0) - sms) > 2500 then
+            echo_c.run.score_ms = sms
+        end
+    end
+    echo_c.active = true
+    echo_c.car_id = cid
+    echo_c.locked = (lck_s == "1")
+end)
+
+function echo_client_tick()
+    if alife() ~= nil or not db.actor or not echo_c.active then return end
+    echo_patch_client()
+    local v = echo_c.car_id and level.object_by_id(echo_c.car_id) or nil
+    if echo_c.locked then
+        if v then
+            if not echo_c.bound then
+                pcall(function() v:set_nonscript_usable(false) end)
+                echo_c.bound = true
+            end
+            pcall(function()
+                if db.actor:IsInCar() then
+                    local av = db.actor:get_attached_vehicle()
+                    if av and av:id() == echo_c.car_id then db.actor:detach_vehicle(false) end
+                end
+            end)
+        end
+    elseif echo_c.bound then
+        if v then pcall(function() v:set_nonscript_usable(true) end) end
+        echo_c.bound = false
+    end
+    if echo_c.run and not echo_c.run.score_done and pf_echo_score and pf_echo_score.update then
+        pcall(pf_echo_score.update, echo_c.run, v, time_global(), db.actor:position())
+    end
+end
+
+function rkt_on_local_actor()
+    rkt_occ_applied = {}
+    rkt_got = false
+    hide_done = {}
+    rkt_req_next = 0
+    if alife() == nil then
+        echo_client_reset()
+        if level.set_static_mask then
+            send_host("rktmask_req", "")
+            rkt_req_next = time_global() + 5000
+        end
+    end
+end
+
+function rkt_client_tick()
+    if alife() ~= nil or not db.actor then return end
+    local now = time_global()
+    if now < rkt_c_next then return end
+    rkt_c_next = now + 250
+    if not rkt_got and level.set_static_mask and now >= rkt_req_next then
+        rkt_req_next = now + 5000
+        send_host("rktmask_req", "")
+    end
+    if rkt_mask_d ~= nil and level.set_static_mask and level.static_mask_hidden then
+        for _, k in ipairs(RKT_DECK_MASKS) do
+            if level.static_mask_hidden(k) ~= rkt_mask_d then
+                pcall(level.set_static_mask, k, rkt_mask_d)
+            end
+        end
+        if level.static_mask_hidden("raketa_motor") ~= rkt_mask_m then
+            pcall(level.set_static_mask, "raketa_motor", rkt_mask_m)
+        end
+    end
+    if level.set_scene_occupant then
+        for id in pairs(rkt_occ_want) do
+            if not rkt_occ_applied[id] then
+                local obj = level.object_by_id(id)
+                if obj then
+                    local ok, res = pcall(level.set_scene_occupant, obj, true)
+                    if ok and res ~= false then rkt_occ_applied[id] = true end
+                end
+            end
+        end
+        for id in pairs(rkt_occ_applied) do
+            if not rkt_occ_want[id] then
+                local obj = level.object_by_id(id)
+                if not obj then
+                    rkt_occ_applied[id] = nil
+                else
+                    local ok, res = pcall(level.set_scene_occupant, obj, false)
+                    if ok and res ~= false then rkt_occ_applied[id] = nil end
+                end
+            end
+        end
+    end
+    for id in pairs(hide_want) do
+        local obj = level.object_by_id(id)
+        if obj then
+            pcall(function()
+                if obj:get_render_visible() then
+                    obj:set_render_visible(false)
+                    hide_done[id] = true
+                end
+            end)
+        end
+    end
+end

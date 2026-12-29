@@ -9792,6 +9792,570 @@ end
 $n = $n.Replace("`r`n", "`n")
 Plan-Append (Join-Path $skad9Dir 'pf_skadovsk.script') 'pf_skadovsk.script: the poses are declared early after a loaded save (edit 90)' 'COOP: skad11 poses' ($n + "`n")
 
+# 91: dev.160 client-side alife() guards for optional addons (~pf-shade, ~rkt-fit, ~HideoutFurniture table game)
+$shadeFile = @((Join-Path $GameDir 'ixr_addons\~pf-shade\scripts\pf_shade.script'))
+$o = @'
+function I.tick()
+    local a,dev=db.actor,device()
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+function I.tick()
+    if not alife() then return end -- COOP: dev160 pf_shade_alife
+    local a,dev=db.actor,device()
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMultiIfInstalled $shadeFile 'pf_shade.script: I.tick() alife guard (edit 91)' 'COOP: dev160 pf_shade_alife' $o $n
+
+$rktVisitsFile = @((Join-Path $GameDir 'ixr_addons\~rkt-fit\scripts\pf_rkt_visits.script'))
+$o = @'
+function can_invite(a,b)
+    local n,r,k,ctx,v=talk(a,b)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+function can_invite(a,b)
+    if not alife() then return false end -- COOP: dev160 pf_rkt_visits_can_invite
+    local n,r,k,ctx,v=talk(a,b)
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMultiIfInstalled $rktVisitsFile 'pf_rkt_visits.script: can_invite() alife guard (edit 91)' 'COOP: dev160 pf_rkt_visits_can_invite' $o $n
+
+$o = @'
+function invite(a,b)
+    rt.reply="full"
+    if not can_invite(a,b) then return end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+function invite(a,b)
+    rt.reply="full"
+    if not alife() then return end -- COOP: dev160 pf_rkt_visits_invite
+    if not can_invite(a,b) then return end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMultiIfInstalled $rktVisitsFile 'pf_rkt_visits.script: invite() alife guard (edit 91)' 'COOP: dev160 pf_rkt_visits_invite' $o $n
+
+$tableGameFile = @((Join-Path $GameDir 'ixr_addons\~HideoutFurniture\scripts\pf_table_game.script'))
+$o = @'
+local function request(actor,npc,mode,rival)
+    if state.match or not actor or not npc or level.name()~="pripyat_full" then return false end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+local function request(actor,npc,mode,rival)
+    if not alife() then return false end -- COOP: dev160 pf_table_game_request
+    if state.match or not actor or not npc or level.name()~="pripyat_full" then return false end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMultiIfInstalled $tableGameFile 'pf_table_game.script: request() alife guard (edit 91)' 'COOP: dev160 pf_table_game_request' $o $n
+
+# 92: Yanov radio spawns in coop (CActorMP is not in A-Life registry) and plays on pure clients
+$yanovRadioFile = @((Join-Path $GameDir 'ixr_addons\zz_radio_yanov\scripts\pf_yanov_radio_spawn.script'))
+$o = @'
+	local sim = alife()
+	if not sim or not sim:object(db.actor:id(), true) then return false end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+	local sim = alife()
+	if not sim or not sim:actor() then return false end -- COOP: yanov_radio_alife_actor (CActorMP is not in A-Life registry)
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMultiIfInstalled $yanovRadioFile 'pf_yanov_radio_spawn.script: spawn in coop via sim:actor() (edit 92)' 'COOP: yanov_radio_alife_actor' $o $n
+
+$o = @'
+function is_primary(id)
+	-- Extra copies stay silent and noninteractive until deferred removal.
+	return runtime.canonical_id == id
+end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+function is_primary(id)
+	-- Extra copies stay silent and noninteractive until deferred removal.
+	if not alife() then return true end -- COOP: yanov_radio_client_primary (host enforces single canonical radio)
+	return runtime.canonical_id == id
+end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMultiIfInstalled $yanovRadioFile 'pf_yanov_radio_spawn.script: allow playback on clients (edit 92)' 'COOP: yanov_radio_client_primary' $o $n
+
+# 93: ~rkt-fit P0 + P1 core (board dialog remote guard, ceasefire for all players, distant check for all players)
+$rktBoardDialogFile = @((Join-Path $GameDir 'ixr_addons\~rkt-fit\scripts\pf_rkt_board_dialog.script'))
+$o = @'
+local function opponent(a,b,topic)
+    local actor=db.actor
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+local function opponent(a,b,topic)
+    if coop_talk and coop_talk.is_remote_actor and coop_talk.is_remote_actor() then return end -- COOP: dev160 rkt_board_remote
+    local actor=db.actor
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMultiIfInstalled $rktBoardDialogFile 'pf_rkt_board_dialog.script: skip board game offer for remote actor (edit 93)' 'COOP: dev160 rkt_board_remote' $o $n
+
+$rktFitFile = @((Join-Path $GameDir 'ixr_addons\~rkt-fit\scripts\pf_rkt_fit.script'))
+$o = @'
+        if inside(n) and inside(enemy) and IsStalker(n) and (enemy==db.actor or IsStalker(enemy)) then return false end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+        if inside(n) and inside(enemy) and IsStalker(n) and (enemy==db.actor or IsStalker(enemy) or (coop_actor and coop_actor.players and coop_actor.players()[enemy:id()]~=nil)) then return false end -- COOP: dev160 rkt_ceasefire_players
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMultiIfInstalled $rktFitFile 'pf_rkt_fit.script: ceasefire covers all coop players (edit 93)' 'COOP: dev160 rkt_ceasefire_players' $o $n
+
+$o = @'
+    local distant=(pos.x-934.5)^2+(pos.z+162)^2>48*48
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    local distant=(pos.x-934.5)^2+(pos.z+162)^2>48*48 and not (coop_actor and coop_actor.any_player_near_xz and coop_actor.any_player_near_xz(934.5,-162,48*48)) -- COOP: dev160 rkt_distant_players
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMultiIfInstalled $rktFitFile 'pf_rkt_fit.script: distant check includes all coop players (edit 93)' 'COOP: dev160 rkt_distant_players' $o $n
+
+# 94: ~rkt-fit orders delivery notifications for remote actor
+$rktOrdersFile = @((Join-Path $GameDir 'ixr_addons\~rkt-fit\scripts\pf_rkt_orders.script'))
+$o = @'
+    db.actor:give_money(reward)
+    pcall(game_stats.money_quest_update,reward)
+    pcall(news_manager.relocate_item,db.actor,"out",sec,amount)
+    pcall(news_manager.relocate_money,db.actor,"in",reward)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    db.actor:give_money(reward)
+    if coop_talk and coop_talk.is_remote_actor and coop_talk.is_remote_actor() then -- COOP: dev160 rkt_orders_remote
+        pcall(coop_talk.news_item,db.actor:id(),sec,amount,"out")
+        pcall(coop_talk.news_money,db.actor:id(),reward)
+    else
+        pcall(game_stats.money_quest_update,reward)
+        pcall(news_manager.relocate_item,db.actor,"out",sec,amount)
+        pcall(news_manager.relocate_money,db.actor,"in",reward)
+    end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMultiIfInstalled $rktOrdersFile 'pf_rkt_orders.script: route delivery news to remote actor (edit 94)' 'COOP: dev160 rkt_orders_remote' $o $n
+
+# 95: ~rkt-fit supply trade for remote actor + client policy/filter exports
+$rktSupplyFile = @((Join-Path $GameDir 'ixr_addons\~rkt-fit\scripts\pf_rkt_supply.script'))
+$o = @'
+    display=tech and {id=n:id(),tech=true,key=key} or nil
+    set_filters(n,tech,tech and key or nil)
+    actor:switch_to_trade()
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    if coop_talk and coop_talk.is_remote_actor and coop_talk.is_remote_actor() then -- COOP: dev160 rkt_supply_offer
+        display={id=n:id(),tech=tech,key=key,coop_aid=actor:id()}
+        set_filters(n,tech,tech and key or nil)
+        coop_talk.coop_open_rkt_trade(n,tech,tech and key or nil)
+        return
+    end
+    display=tech and {id=n:id(),tech=true,key=key} or nil
+    set_filters(n,tech,tech and key or nil)
+    actor:switch_to_trade()
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMultiIfInstalled $rktSupplyFile 'pf_rkt_supply.script: open trade on remote client in offer (edit 95)' 'COOP: dev160 rkt_supply_offer' $o $n
+
+$o = @'
+    display={id=n:id(),key=key,pending=pending,deadline=time_global()+3500}
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    display={id=n:id(),key=key,pending=pending,deadline=time_global()+3500,coop_aid=coop_talk and coop_talk.is_remote_actor and coop_talk.is_remote_actor() and actor:id() or nil} -- COOP: dev160 rkt_supply_shelf
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMultiIfInstalled $rktSupplyFile 'pf_rkt_supply.script: track remote actor in select_shelf (edit 95)' 'COOP: dev160 rkt_supply_shelf' $o $n
+
+$o = @'
+    if display.pending then
+        local actor=db.actor
+        if not actor:is_talking() or not n:is_talking() or not has_furniture() or
+            not actor:is_trade_enabled() or not n:is_trade_enabled() or trading(display.id) then display=nil; return end
+        if time_global()<display.deadline then
+            while #display.pending>0 do
+                local item=level.object_by_id(display.pending[#display.pending])
+                if not item or not item:parent() or item:parent():id()~=n:id() then return end
+                display.pending[#display.pending]=nil
+            end
+        end
+        display.pending=nil
+        set_filters(n,false,display.key)
+        actor:switch_to_trade()
+    elseif not trading(display.id) then
+        set_filters(n,display.tech)
+        display=nil
+    end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    if display.pending then
+        local actor=display.coop_aid and level.object_by_id(display.coop_aid) or db.actor -- COOP: dev160 rkt_supply_update
+        if not actor or not actor:is_talking() or not n:is_talking() or not has_furniture() or
+            not actor:is_trade_enabled() or not n:is_trade_enabled() or (not display.coop_aid and trading(display.id)) then display=nil; return end
+        if time_global()<display.deadline then
+            while #display.pending>0 do
+                local item=level.object_by_id(display.pending[#display.pending])
+                if not item or not item:parent() or item:parent():id()~=n:id() then return end
+                display.pending[#display.pending]=nil
+            end
+        end
+        display.pending=nil
+        set_filters(n,false,display.key)
+        if display.coop_aid and coop_talk and coop_talk.coop_open_rkt_trade then
+            local prev=db.actor
+            db.actor=actor
+            pcall(coop_talk.coop_open_rkt_trade,n,false,display.key)
+            db.actor=prev
+        else
+            actor:switch_to_trade()
+        end
+    elseif not (display.coop_aid and coop_talk and coop_talk.rt_has and coop_talk.rt_has(display.coop_aid,display.id) or trading(display.id)) then
+        set_filters(n,display.tech)
+        display=nil
+    end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMultiIfInstalled $rktSupplyFile 'pf_rkt_supply.script: remote actor handling in update_trade (edit 95)' 'COOP: dev160 rkt_supply_update' $o $n
+
+$o = @'
+function open_decor(a,b) select_shelf(a,b,"general") end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+function open_decor(a,b) select_shelf(a,b,"general") end
+
+-- COOP: dev160 rkt_supply_client
+function coop_client_policy(n)
+    if not n then return false end
+    local sec=n:section()
+    if sec~="pf_rkt_mech" and sec~="pf_rkt_vendor" then return false end
+    prepare()
+    n:buy_condition(policy,"closed")
+    n:sell_condition(policy,sec=="pf_rkt_mech" and "closed" or "food")
+    return true
+end
+
+function coop_client_filter(n,tech,key)
+    if not n then return end
+    prepare()
+    if not tech and key then catalogue() end
+    set_filters(n,tech,key)
+end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMultiIfInstalled $rktSupplyFile 'pf_rkt_supply.script: export coop_client_policy and coop_client_filter (edit 95)' 'COOP: dev160 rkt_supply_client' $o $n
+
+# 96: ~rkt-fit bar radio sync (same pattern as skadradio)
+$rktRoomFile = @((Join-Path $GameDir 'ixr_addons\~rkt-fit\scripts\pf_rkt_room.script'))
+$o = @'
+function bind_radio(o) o:bind_object(pf_rkt_receiver_binder(o)) end
+class "pf_rkt_receiver_binder" (object_binder)
+function pf_rkt_receiver_binder:__init(o) super(o)
+    self.on = true
+    self.due = 0
+end
+function pf_rkt_receiver_binder:net_spawn(server)
+    if not object_binder.net_spawn(self,server) then return false end
+    self.object:set_nonscript_usable(false)
+    self.object:set_callback(callback.use_object,self.toggle,self)
+    self:tip()
+    return true
+end
+function pf_rkt_receiver_binder:tip()
+    self.object:set_tip_text(self.on and "pf_rkt_off" or "pf_rkt_on")
+end
+function pf_rkt_receiver_binder:stop()
+    if self.audio then
+        self.audio:stop()
+        self.audio = nil
+        self.track = nil
+    end
+end
+function pf_rkt_receiver_binder:toggle(o,who)
+    if not who or not db.actor or who:id() ~= db.actor:id() then return end
+    self.on = not self.on
+    self.due = 0
+    if not self.on then self:stop() end
+    self:tip()
+end
+function pf_rkt_receiver_binder:update(delta)
+    object_binder.update(self,delta)
+    if not self.on or not db.actor or device().precache_frame>0 then return end
+    local now=time_global()
+    if now < self.due then return end
+    self.due=now+650
+    local p=self.object:position()
+    local d=p:distance_to_sqr(db.actor:position())
+    if d>55*55 then self:stop(); return end
+    local stages=alife_storage_manager.get_state().pf_rkt_stages
+    local track=stages and tracks[stages.bartender] or (not stages and tracks.barman)
+    if self.track~=track then self:stop() end
+    if not track then return end
+    if not self.audio then
+        if d>50*50 then return end
+        self.track=track
+        self.audio=sound_object(track)
+    end
+    if not self.audio:playing() then
+        self.audio:play_at_pos(self.object,p,0,sound_object.s3d+sound_object.looped)
+        -- A bulkhead attenuates to 40%. The two quieter recordings otherwise
+        -- fall below the 0.01 mix threshold at 15% effects. TCh has 2x base gain.
+        self.audio.volume=track==tracks.barman and 0.15 or 0.20
+    end
+end
+function pf_rkt_receiver_binder:net_destroy()
+    self:stop()
+    self.object:set_callback(callback.use_object,nil)
+    object_binder.net_destroy(self)
+end
+'@
+$o = $o.Replace("`r`n", "`n").Replace("`n", "`r`n")
+$n = @'
+local rkt_binders={} -- COOP: dev160 rkt_radio_sync
+function bind_radio(o) o:bind_object(pf_rkt_receiver_binder(o)) end
+class "pf_rkt_receiver_binder" (object_binder)
+function pf_rkt_receiver_binder:__init(o) super(o)
+    self.on = true
+    self.due = 0
+end
+function pf_rkt_receiver_binder:net_spawn(server)
+    if not object_binder.net_spawn(self,server) then return false end
+    rkt_binders[self.object:id()]=self
+    self.object:set_nonscript_usable(false)
+    self.object:set_callback(callback.use_object,self.toggle,self)
+    self:tip()
+    if not alife() and coop_net and coop_net.send_host then
+        coop_net.send_host("rktradio_req",tostring(self.object:id()))
+    end
+    return true
+end
+function pf_rkt_receiver_binder:tip()
+    self.object:set_tip_text(self.on and "pf_rkt_off" or "pf_rkt_on")
+end
+function pf_rkt_receiver_binder:stop()
+    if self.audio then
+        self.audio:stop()
+        self.audio = nil
+        self.track = nil
+    end
+end
+function pf_rkt_receiver_binder:toggle(o,who)
+    if not who or not db.actor or who:id() ~= db.actor:id() then return end
+    if not alife() then
+        if coop_net and coop_net.send_host then coop_net.send_host("rktradio_use",tostring(self.object:id())) end
+        return
+    end
+    self.on = not self.on
+    self.due = 0
+    if not self.on then self:stop() end
+    self:tip()
+    coop_broadcast(self.object:id())
+end
+function pf_rkt_receiver_binder:update(delta)
+    object_binder.update(self,delta)
+    if not self.on or not db.actor or device().precache_frame>0 then return end
+    local now=time_global()
+    if now < self.due then return end
+    self.due=now+650
+    local p=self.object:position()
+    local d=p:distance_to_sqr(db.actor:position())
+    if d>55*55 then self:stop(); return end
+    local track
+    if alife() then
+        local stages=alife_storage_manager.get_state().pf_rkt_stages
+        local bt=stages and (stages.bartender or "") or "barman"
+        if self.coop_bt~=bt then
+            self.coop_bt=bt
+            if coop_net and coop_net.rkt_radio then coop_net.rkt_radio(self.object:id(),self.on,bt) end
+        end
+        track=stages and tracks[stages.bartender] or (not stages and tracks.barman)
+    else
+        track=self.coop_track
+    end
+    if self.track~=track then self:stop() end
+    if not track then return end
+    if not self.audio then
+        if d>50*50 then return end
+        self.track=track
+        self.audio=sound_object(track)
+    end
+    if not self.audio:playing() then
+        self.audio:play_at_pos(self.object,p,0,sound_object.s3d+sound_object.looped)
+        -- A bulkhead attenuates to 40%. The two quieter recordings otherwise
+        -- fall below the 0.01 mix threshold at 15% effects. TCh has 2x base gain.
+        self.audio.volume=track==tracks.barman and 0.15 or 0.20
+    end
+end
+function pf_rkt_receiver_binder:net_destroy()
+    rkt_binders[self.object:id()]=nil
+    self:stop()
+    self.object:set_callback(callback.use_object,nil)
+    object_binder.net_destroy(self)
+end
+function coop_apply(id,on,bartender)
+    local b=rkt_binders[id]
+    if not b then return end
+    b.on=on==true
+    b.coop_track=bartender and tracks[bartender] or nil
+    b.due=0
+    if not b.on then b:stop() end
+    b:tip()
+end
+function coop_broadcast(id)
+    local b=rkt_binders[id]
+    if not b or not alife() then return end
+    local stages=alife_storage_manager.get_state().pf_rkt_stages
+    local bt=stages and (stages.bartender or "") or "barman"
+    b.coop_bt=bt
+    if coop_net and coop_net.rkt_radio then coop_net.rkt_radio(id,b.on,bt) end
+end
+function coop_toggle(id)
+    local b=rkt_binders[id]
+    if not b or not alife() then return end
+    b.on=not b.on
+    b.due=0
+    if not b.on then b:stop() end
+    b:tip()
+    coop_broadcast(id)
+end
+'@
+$n = $n.Replace("`r`n", "`n").Replace("`n", "`r`n")
+Plan-LiteralMultiIfInstalled $rktRoomFile 'pf_rkt_room.script: sync Raketa bar radio across coop (edit 96)' 'COOP: dev160 rkt_radio_sync' $o $n
+
+# 97: ~pf-echo hijack vehicle callbacks + waves multi-player targeting
+$echoHijackFile = @((Join-Path $GameDir 'ixr_addons\~pf-echo\scripts\pf_echo_hijack.script'))
+$o = @'
+    RegisterScriptCallback("save_state",save_state)
+end
+on_game_start()
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    RegisterScriptCallback("save_state",save_state)
+end
+function coop_bind_actor(obj) -- COOP: dev160 echo_hijack_bind
+    if alife()==nil or not obj or not cfg or not cfg.available then return end
+    obj:set_callback(callback.on_detach_vehicle,detach)
+    obj:set_callback(callback.on_attach_vehicle,attach)
+end
+on_game_start()
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMultiIfInstalled $echoHijackFile 'pf_echo_hijack.script: export coop_bind_actor for coop players (edit 97)' 'COOP: dev160 echo_hijack_bind' $o $n
+
+$echoWavesFile = @((Join-Path $GameDir 'ixr_addons\~pf-echo\scripts\pf_echo_waves.script'))
+$o = @'
+    if math.abs(p.y-origin.y)>3.5 or p:distance_to_sqr(origin)<min_actor^2
+        or p:distance_to_sqr(car)<min_car^2 or protected(p) then return false end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    if math.abs(p.y-origin.y)>3.5 or p:distance_to_sqr(origin)<min_actor^2
+        or (coop_actor and coop_actor.any_player_near_xz and coop_actor.any_player_near_xz(p.x,p.z,min_actor^2)) -- COOP: dev160 echo_waves_suitable
+        or p:distance_to_sqr(car)<min_car^2 or protected(p) then return false end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMultiIfInstalled $echoWavesFile 'pf_echo_waves.script: avoid spawning waves near any coop player (edit 97)' 'COOP: dev160 echo_waves_suitable' $o $n
+
+$o = @'
+local function actor_only(_,target)
+    return db.actor ~= nil and target ~= nil and target:id() == db.actor:id()
+end
+
+local function pursue(o,st,now)
+    if st.pf_echo_alert and now < st.pf_echo_alert then return end
+    if not st.pf_echo_alert then
+        o:set_enemy_callback(actor_only)
+        o:skip_transfer_enemy(true)
+    end
+    -- Keep normal combat AI. Anchor its search near the actor, with enough
+    -- room to approach from the spawn ring without triggering a retreat.
+    local actor = db.actor
+    local lv = actor:level_vertex_id()
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+local function actor_only(_,target)
+    if target == nil then return false end -- COOP: dev160 echo_waves_players
+    if db.actor ~= nil and target:id() == db.actor:id() then return true end
+    local pls = coop_actor and coop_actor.players and coop_actor.players()
+    return pls ~= nil and pls[target:id()] ~= nil
+end
+
+local function pursue(o,st,now)
+    if st.pf_echo_alert and now < st.pf_echo_alert then return end
+    if not st.pf_echo_alert then
+        o:set_enemy_callback(actor_only)
+        o:skip_transfer_enemy(true)
+    end
+    -- Keep normal combat AI. Anchor its search near the actor, with enough
+    -- room to approach from the spawn ring without triggering a retreat.
+    local actor = db.actor
+    local best_d = actor and actor:alive() and o:position():distance_to_sqr(actor:position()) or math.huge
+    local pls = coop_actor and coop_actor.players and coop_actor.players()
+    if pls then
+        for pid in pairs(pls) do
+            local p = level.object_by_id(pid)
+            if p and p:alive() then
+                local d = o:position():distance_to_sqr(p:position())
+                if d < best_d then best_d = d; actor = p end
+            end
+        end
+    end
+    local lv = actor:level_vertex_id()
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMultiIfInstalled $echoWavesFile 'pf_echo_waves.script: target and pursue nearest living coop player (edit 97)' 'COOP: dev160 echo_waves_players' $o $n
+
+# 98: P2 hideobj hooks (pf_shade_stage, pf_table_board, pf_table_guest)
+$shadeStageFile = @((Join-Path $GameDir 'ixr_addons\~pf-shade\scripts\pf_shade_stage.script'))
+$o = @'
+    local se=sim:create("pf_shade",p,lv,actor:game_vertex_id())
+    if not se then return false end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    local se=sim:create("pf_shade",p,lv,actor:game_vertex_id())
+    if not se then return false end
+    if coop_net and coop_net.hide_put then coop_net.hide_put(se.id) end -- COOP: dev160 hide_shade
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMultiIfInstalled $shadeStageFile 'pf_shade_stage.script: hide_put for spawned shade (edit 98)' 'COOP: dev160 hide_shade' $o $n
+
+$tableBoardFile = @((Join-Path $GameDir 'ixr_addons\~HideoutFurniture\scripts\pf_table_board.script'))
+$o = @'
+        local se=assert(alife():create(a.section,pos,lv,gv),"spawn failed: "..a.section)
+        a.id=se.id
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+        local se=assert(alife():create(a.section,pos,lv,gv),"spawn failed: "..a.section)
+        a.id=se.id
+        if coop_net and coop_net.hide_put then coop_net.hide_put(se.id) end -- COOP: dev160 hide_table_board
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMultiIfInstalled $tableBoardFile 'pf_table_board.script: hide_put for spawned board props (edit 98)' 'COOP: dev160 hide_table_board' $o $n
+
+$tableGuestFile = @((Join-Path $GameDir 'ixr_addons\~HideoutFurniture\scripts\pf_table_guest.script'))
+$o = @'
+        local se=assert(alife():create(section,pos,npc:level_vertex_id(),npc:game_vertex_id()),"spawn failed: "..section)
+        local a={section=section,id=se.id}
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+        local se=assert(alife():create(section,pos,npc:level_vertex_id(),npc:game_vertex_id()),"spawn failed: "..section)
+        local a={section=section,id=se.id}
+        if coop_net and coop_net.hide_put then coop_net.hide_put(se.id) end -- COOP: dev160 hide_table_guest
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMultiIfInstalled $tableGuestFile 'pf_table_guest.script: hide_put for spawned guest props (edit 98)' 'COOP: dev160 hide_table_guest' $o $n
+
 $alifeSrc  = Join-Path $GameDir 'gamedata\spawns\all.spawn'
 $alifeDst  = Join-Path $GameDir 'gamedata\levels\pripyat_full\alife.spawn'
 $alifeTodo = $false

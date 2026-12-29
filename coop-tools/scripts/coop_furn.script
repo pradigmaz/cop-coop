@@ -671,13 +671,14 @@ local edit_busy = false
 
 -- CLIENT: replaces pf_hf_furniture.edit_placed (held R key of pf_hf_interaction). The same start as edit_placed of Kord, without the A-Life objects the client has not got
 -- (the stash / stove "must be empty" check is done by the host); the confirm of the editor goes to the host (client_begin below).
-local function client_edit_placed(id, opening_key)
+local function client_edit_placed(id, opening_key, nearby_check)
     id = tonumber(id)
     local f = pf_hf_furniture
     if not id or edit_busy or not db.actor or not db.actor:alive() or pf_runtime_editor.is_active() then return false end
     local object = level.object_by_id(id)
     local entry = object and f.definition(object:section())
-    if not entry or not entry.item or not f.in_interaction_range(object) then return false end
+    local in_range = nearby_check or f.in_interaction_range
+    if not entry or not entry.item or not in_range(object) then return false end
     local section = object:section()
     if section == "pf_hf_test_crate" then -- COOP: bench2
         f.notify("pf_hf_edit_failed")
@@ -698,7 +699,7 @@ local function client_edit_placed(id, opening_key)
         edit_busy = false
         local client = level.object_by_id(id)
         if not client or client:section() ~= section or not db.actor or db.actor:id() ~= actor_id or not db.actor:alive() or
-            level.name() ~= level_name or not f.in_interaction_range(client) then return end
+            level.name() ~= level_name or not in_range(client) then return end
         if entry.kind == "stash" and not client:is_inv_box_empty() then f.notify("pf_hf_edit_not_empty") return end
         local ok = pf_runtime_editor.begin({
             section = section, title = entry.title, source_object_id = id,

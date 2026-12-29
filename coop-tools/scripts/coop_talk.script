@@ -729,16 +729,28 @@ function payee(actor_id)
     return nil
 end
 
--- the line "received" for one client (news_manager shows it only on the own screen)
-function news_item(actor_id, section, count)
-    coop_net.send("skri", tostring(actor_id) .. ";" .. tostring(section) .. ";" .. tostring(count))
+-- the line "received" / "lost" for one client (news_manager shows it only on the own screen)
+function news_item(actor_id, section, count, kind)
+    coop_net.send("skri", tostring(actor_id) .. ";" .. tostring(section) .. ";" .. tostring(count) .. ";" .. tostring(kind or "in"))
 end
 
 coop_net.register("skri", function(payload)
     if alife() ~= nil or db.actor == nil then return end
-    local id, sec, cnt = string.match(payload or "", "^(%d+);([^;]+);(%d+)$")
+    local id, sec, cnt, kind = string.match(payload or "", "^(%d+);([^;]+);(%d+);?([^;]*)$")
     if tonumber(id) ~= db.actor:id() then return end
-    pcall(news_manager.relocate_item, db.actor, "in", sec, tonumber(cnt))
+    if kind == nil or kind == "" then kind = "in" end
+    pcall(news_manager.relocate_item, db.actor, kind, sec, tonumber(cnt))
+end)
+
+function news_money(actor_id, amount)
+    coop_net.send("skrm", tostring(actor_id) .. ";" .. tostring(amount))
+end
+
+coop_net.register("skrm", function(payload)
+    if alife() ~= nil or db.actor == nil then return end
+    local id, sum = string.match(payload or "", "^(%d+);(%d+)$")
+    if tonumber(id) ~= db.actor:id() then return end
+    pcall(news_manager.relocate_money, db.actor, "in", tonumber(sum))
 end)
 
 local function b_has_case(_first, _second)
@@ -1417,6 +1429,9 @@ local function on_rttrade(payload)
         local ok, err = pcall(pf_skad_trade.coop_client_policy, snpc)
         if not ok then clog("[coop-talk] Skadovsk trade policy on the client for npc " .. id .. ": " .. tostring(err)) end
     end
+    if snpc ~= nil then
+        pcall(function() if pf_rkt_supply and pf_rkt_supply.coop_client_policy then pf_rkt_supply.coop_client_policy(snpc) end end)
+    end
 end
 coop_net.register("rttrade", on_rttrade)
 
@@ -1461,6 +1476,34 @@ coop_net.register("rtopentrade", function(payload)
     if not aid or tonumber(aid) ~= my_id() or not rt_client then return end
     local ok, err = pcall(function() db.actor:switch_to_trade() end)
     if not ok then clog("[coop-talk] trade window: " .. tostring(err)) end
+end)
+
+function rt_has(actor_id, npc_id)
+    return rt[actor_id] ~= nil and rt[actor_id].npc == npc_id
+end
+
+function coop_open_rkt_trade(npc, tech, key)
+    local aid = nil
+    pcall(function() aid = db.actor:id() end)
+    if alife() == nil or aid == nil or rt[aid] == nil or npc == nil then return false end
+    coop_net.send("rkttrade", tostring(aid) .. "|" .. tostring(npc:id()) .. "|" .. (tech and "1" or "0") .. "|" .. tostring(key or ""))
+    clog("[coop-talk] rkt trade window -> player " .. tostring(aid))
+    return true
+end
+
+coop_net.register("rkttrade", function(payload)
+    if alife() ~= nil then return end
+    local aid, npc_s, tech, key = string.match(payload or "", "^(%d+)|(%d+)|([01])|(.*)$")
+    if not aid or tonumber(aid) ~= my_id() or not rt_client then return end
+    local npc = level.object_by_id(tonumber(npc_s))
+    if npc == nil then return end
+    pcall(function()
+        if pf_rkt_supply and pf_rkt_supply.coop_client_filter then
+            pf_rkt_supply.coop_client_filter(npc, tech == "1", key ~= "" and key or nil)
+        end
+    end)
+    local ok, err = pcall(function() db.actor:switch_to_trade() end)
+    if not ok then clog("[coop-talk] rkt trade window: " .. tostring(err)) end
 end)
 
 -- ==== COOP: qfix1 BEGIN (the IRC NPC hates ONLY the insulting player; the quests of the A-Life NPC (pf_paq) look at EVERY player; the enemy list goes to the clients; the Nocturne diag is gone, qfix4)

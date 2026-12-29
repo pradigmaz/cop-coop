@@ -281,15 +281,22 @@ local function host_on_set(actor_id, payload)
     local K = keys_for(own.section)
     if not K then return end
     local answer = {}
+    local reset_seq = false
     for k in pairs(names) do
         if K.set[k] then
             if vals[k] ~= nil then
                 local was = own[k]
                 own[k] = vals[k]
                 if k == "door_closed" and was ~= vals[k] then kick_sliding(id) end -- COOP: furnstate3
+                if (k == "collection" or k == "play_order") and was ~= vals[k] then reset_seq = true end
             end
             answer[k] = true -- the host value goes to everybody, whether the change was applied or refused
         end
+    end
+    if reset_seq then
+        own.shuffle_tracks = nil
+        own.radio_history = { own.track or 1 }
+        own.radio_history_pos = 1
     end
     if next(answer) == nil then return end
     local d = defaults_for(own.section, K)
