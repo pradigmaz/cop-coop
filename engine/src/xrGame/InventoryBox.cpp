@@ -112,8 +112,10 @@ void CInventoryBox::UpdateCL()
 	inherited::UpdateCL	();
 }
 
+extern void coop_actor_menu_box_destroyed(CInventoryBox* box); // COOP: box1
 void CInventoryBox::net_Destroy()
 {
+	coop_actor_menu_box_destroyed(this); // COOP: box1 -- a window that looks into this box closes first
 	inherited::net_Destroy	();
 }
 

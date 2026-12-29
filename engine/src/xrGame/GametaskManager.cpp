@@ -298,6 +298,9 @@ void CGameTaskManager::UpdateActiveTask()
 	m_actual_frame				= Device.dwFrame;
 }
 
+// COOP: tpq2 -- the quest this player has clicked in the PDA (for the console command tpq)
+shared_str g_coop_pda_task;
+
 CGameTask* CGameTaskManager::ActiveTask(ETaskType type)
 {
 	ETaskType t = eTaskTypeStoryline;

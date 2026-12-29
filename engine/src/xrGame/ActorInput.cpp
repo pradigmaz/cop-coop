@@ -882,6 +882,14 @@ void CActor::ActorUse()
 		}
 	}
 
+	// COOP: skad9 use -- F on a pure client: a script may take the key for its own world action (placing the pelengator of the Skadovsk quest)
+	if (!IsGameTypeSingle() && !OnServer())
+	{
+		luabind::functor<bool> coop_use;
+		if (ai().script_engine().functor("coop_skad.on_use", coop_use) && coop_use())
+			return;
+	}
+
 	// COP_ENGINE_PATCH: COP-ENG-051 - dispatch visual interaction areas through
 	// CCar::Use even when the HUD ray missed the car's physics primitive.
 	if (m_pVehicleWeLookingAt != nullptr)

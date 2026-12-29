@@ -176,6 +176,16 @@ void RELATION_REGISTRY::ForceSetGoodwill 	(u16 from, u16 to, CHARACTER_GOODWILL 
 {
 	RELATION_DATA& relation_data = relation_registry().registry().objects(from);
 
+	// COOP: talk21 -- a pure client has no A-Life (Lua force_set_goodwill was a native crash there): the communities come from the live objects
+	if (!IsGameTypeSingle() && !ai().get_alife())
+	{
+		CInventoryOwner* cl_from = g_pGameLevel ? smart_cast<CInventoryOwner*>(Level().Objects.net_Find(from)) : nullptr;
+		CInventoryOwner* cl_to = g_pGameLevel ? smart_cast<CInventoryOwner*>(Level().Objects.net_Find(to)) : nullptr;
+		if (cl_from && cl_to)
+			relation_data.personal[to].SetGoodwill(goodwill - GetCommunityGoodwill(cl_from->Community(), to) - GetObjectCommunityRelation(from, cl_from->Community(), to, cl_to->Community()));
+		return;
+	}
+
 	CSE_ALifeTraderAbstract* from_obj	= smart_cast<CSE_ALifeTraderAbstract*>(ai().alife().objects().object(from));
 	CSE_ALifeTraderAbstract* to_obj		= smart_cast<CSE_ALifeTraderAbstract*>(ai().alife().objects().object(to));
 	// COOP: npcfix2 -- a player body is a server entity (xrServer) but not an A-Life object, so the goodwill NPC -> player was never set ("cannot convert obj to CSE_ALifeTraderAbstract").

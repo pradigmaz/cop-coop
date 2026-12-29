@@ -275,6 +275,16 @@ void CEntityCondition::UpdateCondition()
 {
 	if(GetHealth()<=0)			return;
 	//-----------------------------------------
+	// COOP: floor1 -- while a story fight holds a health floor, the actor cannot fall below it (the same as the solo HP lock): no knockdown, no death
+	CActor* coop_floor_actor = m_object->cast_actor();
+	const float coop_floor = (coop_floor_actor && !coop_floor_actor->CoopDowned() && !coop_floor_actor->CoopDownDying()) ? coop_floor_actor->m_coop_health_floor : 0.f;
+	auto coop_hold_floor = [&]()
+	{
+		if (coop_floor > 0.f && GetHealth() + m_fDeltaHealth < coop_floor)
+			m_fDeltaHealth = coop_floor - GetHealth();
+	};
+	coop_hold_floor();
+	//-----------------------------------------
 	bool CriticalHealth			= false;
 
 	if (m_fDeltaHealth+GetHealth() <= 0)
@@ -288,6 +298,7 @@ void CEntityCondition::UpdateCondition()
 	}
 	//-----------------------------------------
 	UpdateHealth				();
+	coop_hold_floor				(); // COOP: floor1 (bleeding)
 	//-----------------------------------------
 	if (!CriticalHealth && m_fDeltaHealth+GetHealth() <= 0)
 	{
@@ -297,6 +308,7 @@ void CEntityCondition::UpdateCondition()
 	//-----------------------------------------
 	UpdatePower					();
 	UpdateRadiation				();
+	coop_hold_floor				(); // COOP: floor1 (radiation)
 	//-----------------------------------------
 	if (!CriticalHealth && m_fDeltaHealth+GetHealth() <= 0)
 	{
@@ -307,6 +319,7 @@ void CEntityCondition::UpdateCondition()
 	UpdatePsyHealth				();
 
 	UpdateEntityMorale			();
+	coop_hold_floor				(); // COOP: floor1 (psy and the rest)
 
 	// COOP: down1 -- a knocked down actor keeps a little health until the time is over; a finished one ends at zero
 	CActor* coop_actor = m_object->cast_actor();

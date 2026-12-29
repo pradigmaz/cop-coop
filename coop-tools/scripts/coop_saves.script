@@ -449,10 +449,42 @@ local function on_load_pstor(root)
 end
 -- ===== end of npcmem1 ======================================================================================================================================
 
+-- COOP: state1 -- a save is loaded while the host is still a spectator (no db.actor): an NPC can ask for a state that does not exist,
+-- and set_state of the game indexes nil: a fatal that cannot be skipped. Such a request is skipped (the NPC keeps its state) and written
+-- to coop_lua.log with the caller.
+local bad_states = {}
+local function hook_states()
+    local ok, err = pcall(function()
+        local cls = state_mgr.state_manager
+        local orig = cls.set_state
+        if type(orig) ~= "function" then error("set_state is " .. type(orig)) end
+        cls.set_state = function(self, state_name, ...)
+            if type(state_name) == "string" and state_lib.states[state_name] == nil and string.sub(state_name, 1, 8) == "pf_skad_" then
+                pcall(function() pf_skadovsk.coop_register() end) -- the Skadovsk script declares its poses after the player spawns
+            end
+            if state_name == nil or state_lib.states[state_name] == nil then
+                local who, section = "?", "?"
+                pcall(function() who = self.npc:name() end)
+                pcall(function() section = tostring(db.storage[self.npc:id()].active_section) end)
+                local key = tostring(state_name) .. " | " .. tostring(who)
+                if not bad_states[key] then
+                    bad_states[key] = true
+                    local trace = debug and debug.traceback and debug.traceback() or "no traceback"
+                    L("BAD STATE '" .. tostring(state_name) .. "' for " .. tostring(who) .. ", section " .. section .. ", actor: " .. (db.actor and "yes" or "no") .. "\n" .. trace)
+                end
+                return
+            end
+            return orig(self, state_name, ...)
+        end
+    end)
+    L("hook set_state: " .. (ok and "installed" or ("FAILED: " .. tostring(err))))
+end
+
 function on_game_start()
     if registered then return end
     registered = true
     pcall(vote_register) -- COOP: votel1
+    pcall(hook_states) -- COOP: state1
     RegisterScriptCallback("save_state", on_save_state)
     RegisterScriptCallback("load_state", on_load_state)
     RegisterScriptCallback("save_state", on_save_pstor) -- COOP: npcmem1

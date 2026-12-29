@@ -201,6 +201,16 @@ void CWeapon::UpdateXForm	()
 	if ((HandDependence() == hd1Hand) || (GetState() == eReload) || (!go->cast_entity_alive()->g_Alive()))
 		boneL				= boneR2;
 
+	// COOP: strapfix1 -- a bone which the skeleton of the owner does not have is BI_NONE (65535), not -1: its matrix was read out of bounds
+	if (boneL < 0 || boneR < 0 || boneL >= V->LL_BoneCount() || boneR >= V->LL_BoneCount())
+	{
+		static u32 coop_told = 0;
+		if (coop_told++ < 10)
+			Msg("! [coop-strap] no bone %d/%d for %s (id %u) in the hands of %s (id %u, %s, visual %s), on the back %d",
+				boneL, boneR, cNameSect().c_str(), u32(ID()), go->cName().c_str(), u32(go->ID()), go->cNameSect().c_str(), go->cNameVisual().c_str(), int(m_strapped_mode_rifle));
+		return;
+	}
+
 	Fmatrix mL, mR;
 	if (go->cast_actor()) {
 		V->Bone_GetAnimPos(mL, boneL, u8(-1), false);
@@ -257,7 +267,9 @@ void CWeapon::UpdateFireDependencies_internal()
 			// 3rd person or no parent
 			Fmatrix& parent			= XFORM();
 
-			if(H_Parent() && H_Parent()->cast_actor() && render_item_ui_query())
+			// COOP: flash1 -- the camera is the local player's one. For another player aiming through a scope
+			// this moved his weapon (and the muzzle flash) to our own face.
+			if(H_Parent() && H_Parent()->cast_actor() && H_Parent() == Level().CurrentViewEntity() && render_item_ui_query())
 			{
 				Level().Cameras().camera_Matrix(parent);
 				parent.j.invert();
@@ -1344,7 +1356,11 @@ void CWeapon::OnEvent(NET_Packet& P, u16 type)
 				m_set_next_ammoType_on_reload = NextAmmo;
 			}
 
-			if (OnClient()) SetAmmoElapsed(int(AmmoElapsed));			
+			// COOP: ammo16 -- the byte above cannot hold a belt of more than 255 rounds (the machine gun of Zulus has 3000):
+			// a client counted 250 rounds and stopped. The full number follows at the end of the packet.
+			u16 coop_ammo = u16(AmmoElapsed);
+			if (P.r_elapsed() >= sizeof(u16)) coop_ammo = P.r_u16();
+			if (OnClient()) SetAmmoElapsed(int(coop_ammo));
 			OnStateSwitch	(u32(state));
 		}
 		break;
@@ -1470,6 +1486,7 @@ void CWeapon::SendHiddenItem()
 		P.w_u8			(m_ammoType);
 		P.w_u8			(u8(iAmmoElapsed & 0xff));
 		P.w_u8			(m_set_next_ammoType_on_reload);
+		P.w_u16			(u16(iAmmoElapsed)); // COOP: ammo16
 		CHudItem::object().u_EventSend		(P, net_flags(TRUE, TRUE, FALSE, TRUE));
 		SetPending		(TRUE);
 	}
@@ -3078,6 +3095,7 @@ void CWeapon::SwitchState(u32 S)
 		P.w_u8			(m_ammoType);
 		P.w_u8			(u8(iAmmoElapsed & 0xff));
 		P.w_u8			(m_set_next_ammoType_on_reload);
+		P.w_u16			(u16(iAmmoElapsed)); // COOP: ammo16
 		CHudItem::object().u_EventSend		(P, net_flags(TRUE, TRUE, FALSE, TRUE));
 	}
 }

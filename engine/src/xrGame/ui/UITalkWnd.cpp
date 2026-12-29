@@ -555,6 +555,8 @@ namespace
 	u32			g_cw_ping = 0;
 	bool		g_cw_remote = false; // COOP: talk4 -- the mirror is a live talk with an ordinary NPC (class B)
 	bool		g_cw_remote_next = false;
+	bool		g_cw_hm = false; // COOP: talk20 -- this mirror is on the HOST: the NPC talks to another player, the host only listens
+	bool		g_cw_hm_next = false;
 	std::set<u16> g_rt_busy; // CLIENT: the NPC that the host reports as busy
 	const u32	COOP_WATCH_TIMEOUT = 8000; // ms without a heartbeat of the host: the dialog is over (the host crashed / the end message was lost)
 }
@@ -575,6 +577,7 @@ void coop_talk_watch_abandon()
 {
 	g_cw_on = false;
 	g_cw_remote = false; // COOP: talk4
+	g_cw_hm = false; // COOP: talk20
 	coop_rtalk_reset(); // COOP: talk4 -- the host's talks of the clients and the busy marks: the level goes away
 }
 
@@ -584,6 +587,8 @@ void coop_talk_watch_end()
 		return;
 	const u16 npc_id = g_cw_npc;
 	const bool coop_was_remote = g_cw_remote; // COOP: talk4
+	const bool coop_was_hm = g_cw_hm; // COOP: talk20
+	g_cw_hm = false;
 	g_cw_on = false;
 	g_cw_remote = false;
 	if (!g_pGameLevel)
@@ -604,7 +609,8 @@ void coop_talk_watch_end()
 		if (actor->IsTalking())
 			actor->StopTalk();
 	}
-	if (CObject* o = Level().Objects.net_Find(npc_id))
+	CObject* o = coop_was_hm ? nullptr : Level().Objects.net_Find(npc_id); // COOP: talk20 -- on the host the NPC still talks to the player who leads the dialog
+	if (o)
 	{
 		if (CInventoryOwner* io = smart_cast<CInventoryOwner*>(o))
 		{
@@ -620,7 +626,9 @@ bool coop_talk_watch_begin(u16 npc_id)
 {
 	const bool remote = g_cw_remote_next; // COOP: talk4 -- the live mirror of a talk with an ordinary NPC (class B)
 	g_cw_remote_next = false;
-	if (IsGameTypeSingle() || OnServer() || !g_pGameLevel)
+	const bool host_mirror = g_cw_hm_next; // COOP: talk20
+	g_cw_hm_next = false;
+	if (IsGameTypeSingle() || OnServer() != host_mirror || !g_pGameLevel)
 		return false;
 	CActor* actor = Actor();
 	CUIGameCustom* ui = CurrentGameUI();
@@ -639,9 +647,11 @@ bool coop_talk_watch_begin(u16 npc_id)
 
 	ui->HideShownDialogs(); // the inventory / the PDA of this player close: the talk window takes the input
 	actor->StartTalk(npc);
-	npc->StartTalk(actor);
+	if (!host_mirror) // COOP: talk20 -- on the host the NPC keeps its partner
+		npc->StartTalk(actor);
 
 	g_cw_on = true;
+	g_cw_hm = host_mirror; // COOP: talk20
 	g_cw_npc = npc_id;
 	g_cw_ping = Device.dwTimeGlobal;
 	g_cw_remote = remote; // COOP: talk4
@@ -661,11 +671,19 @@ bool coop_talk_watch_begin(u16 npc_id)
 		g_cw_remote = false;
 		if (actor->IsTalking())
 			actor->StopTalk();
-		if (npc->IsTalking())
+		g_cw_hm = false; // COOP: talk20
+		if (!host_mirror && npc->IsTalking())
 			npc->StopTalk();
 		return false;
 	}
 	return true;
+}
+
+// COOP: talk20 -- the same mirror for the HOST while a client leads a story dialog
+bool coop_talk_watch_begin_host(u16 npc_id)
+{
+	g_cw_hm_next = true;
+	return coop_talk_watch_begin(npc_id);
 }
 
 // a heartbeat of the host arrived
@@ -783,9 +801,10 @@ namespace
 	{
 		u16						npc_id;
 		u16						pl_id;
+		u16						logic_id;	// COOP: talk20 -- the actor that the phrases see (a story dialog led by a client: the host)
 		DIALOG_SHARED_PTR		cur;	// the dialog in progress; empty = the choice of a topic
 		xr_vector<xr_string>	events;	// for Lua: "L" i_am raw_text | "QC" | "Q" id raw_text icon ltx final | "QE"; the fields are separated by RT_SEP
-		SCoopRTalk() : npc_id(0), pl_id(0) {}
+		SCoopRTalk() : npc_id(0), pl_id(0), logic_id(0) {}
 	};
 
 	std::map<u16, SCoopRTalk*>	g_rt;				// HOST: the talks of the clients, by the id of the client's actor
@@ -815,10 +834,12 @@ namespace
 		CObject* op = Level().Objects.net_Find(s.pl_id);
 		CEntityAlive* ea = on ? smart_cast<CEntityAlive*>(on) : nullptr;
 		CActor* pa = op ? smart_cast<CActor*>(op) : nullptr;
-		if (!ea || !pa || !ea->g_Alive() || !pa->g_Alive())
+		CObject* ol = Level().Objects.net_Find(s.logic_id); // COOP: talk20
+		CActor* la = ol ? smart_cast<CActor*>(ol) : nullptr;
+		if (!ea || !pa || !la || !ea->g_Alive() || !pa->g_Alive() || !la->g_Alive())
 			return false;
 		npc = smart_cast<CInventoryOwner*>(on);
-		pl = pa->cast_inventory_owner();
+		pl = la->cast_inventory_owner();
 		return npc && pl;
 	}
 
@@ -960,7 +981,7 @@ namespace
 bool coop_rtalk_busy(u16 npc_id);
 
 // 0 = the talk started (the events wait for Lua: coop_rtalk_poll), 1 = busy, 2 = the NPC does not want to talk, 3 = not possible
-int coop_rtalk_begin(u16 npc_id, u16 pl_id)
+int coop_rtalk_begin(u16 npc_id, u16 pl_id, u16 logic_id)
 {
 	if (IsGameTypeSingle() || !OnServer() || !g_pGameLevel)
 		return 3;
@@ -976,6 +997,17 @@ int coop_rtalk_begin(u16 npc_id, u16 pl_id)
 	CInventoryOwner* pio = pa->cast_inventory_owner();
 	if (!pio)
 		return 3;
+	CActor* la = pa; // COOP: talk20
+	if (logic_id != u16(-1) && logic_id != pl_id)
+	{
+		CObject* ol = Level().Objects.net_Find(logic_id);
+		la = ol ? smart_cast<CActor*>(ol) : nullptr;
+		if (!la || !la->g_Alive())
+			return 3;
+	}
+	CInventoryOwner* lio = la->cast_inventory_owner();
+	if (!lio)
+		return 3;
 	if (npc->IsTalking() || pa->IsTalking() || coop_rtalk_busy(npc_id))
 		return 1;
 	if (!npc->IsTalkEnabled() || !npc->OfferTalk(pio))
@@ -985,10 +1017,11 @@ int coop_rtalk_begin(u16 npc_id, u16 pl_id)
 	SCoopRTalk* s = new SCoopRTalk();
 	s->npc_id = npc_id;
 	s->pl_id = pl_id;
+	s->logic_id = la->ID(); // COOP: talk20
 	g_rt[pl_id] = s;
 	g_rt_cur = s;
 	coop_rtalk_quiet = true; // COOP: talk7 -- a stop_talk of a phrase action must not close the talk window of the host
-	rt_start(*s, npc, pio);
+	rt_start(*s, npc, lio); // COOP: talk20
 	coop_rtalk_quiet = false;
 	g_rt_cur = nullptr;
 	return 0;
@@ -1105,7 +1138,7 @@ void coop_rtalk_owner_destroyed(CInventoryOwner* io)
 	while (it != g_rt.end())
 	{
 		SCoopRTalk* s = it->second;
-		if (s->npc_id != id && s->pl_id != id)
+		if (s->npc_id != id && s->pl_id != id && s->logic_id != id) // COOP: talk20
 		{
 			++it;
 			continue;

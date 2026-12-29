@@ -64,6 +64,7 @@ public:
 	IC		bool					hammer_is_clutched		() const;
 	IC		bool const&				infinite_ammo			() const;
 			void					weapon_bones			(int &b0, int &b1, int &b2) const;
+			bool					coop_strapped_now		() const; // COOP: npcweap2
 			bool					weapon_strapped			() const;
 			bool					weapon_strapped			(CWeapon *weapon) const;
 			bool					weapon_unstrapped		() const;

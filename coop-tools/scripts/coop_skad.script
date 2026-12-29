@@ -1,0 +1,539 @@
+-- COOP: skad9 -- the Skadovsk story in co-op: what must reach every player, not only the host.
+-- tick() runs on every machine (coop_actor_binder:update of the local actor). The host owns the story; a client only shows, asks and applies.
+-- Kord's scripts are not rewritten here: this file reads the state of the story (pf_skad_orders) and adds the part of the other players.
+
+local KIT_DIST = 6          -- metres from the host: a partner this close gets the issued gear (later is fine: as soon as he comes close)
+local CLEAR_DIST = 10       -- metres from the host: a partner this close must be undressed before Kotov issues the gear
+local FLOOR = 0.01          -- health floor of the assault (the solo HP lock)
+local MEDS = 30             -- medkits of the assault gear; MEDS_BACK of them are taken back (as in solo)
+local MEDS_BACK = 20
+local GEAR = { "pf_skad_mission_suit", "helm_respirator", "wpn_skad_colt" }
+local ROUNDS, ROUNDS_N = "ammo_11.43x23_fmj", 100
+local SUIT, PKM = "pf_skad_zulus_exo", "wpn_skad_zulus_pkm"
+local ISSUED = { SUIT, PKM, "ammo_skad_zulus_pkm", "pf_skad_codes" } -- quest-only sections, taken back from a partner
+
+local function nlog(msg)
+    pcall(function()
+        local f = io.open(getFS():update_path("$logs$", "coop_lua.log"), "a")
+        if f then f:write("[coop-skad] " .. tostring(msg) .. "\n") f:close() end
+    end)
+end
+
+local errs = {}
+local function guard(name, fn, ...)
+    local ok, err = pcall(fn, ...)
+    if not ok and not errs[name] then
+        errs[name] = true
+        nlog(name .. " error: " .. tostring(err))
+    end
+end
+
+-- host only: the saved state of the story
+local function story()
+    if alife() == nil or pf_skad_orders == nil or pf_skad_orders.state == nil then return nil end
+    local ok, s = pcall(pf_skad_orders.state)
+    if ok then return s end
+    return nil
+end
+
+local function nick_of(o)
+    local nick = nil
+    pcall(function() nick = tostring(o:name()) end)
+    return nick or "?"
+end
+
+function my_nick()
+    return db.actor and nick_of(db.actor) or "?"
+end
+
+-- the living players that are not this machine's player: { {id=, o=, nick=} }
+local function others()
+    local res = {}
+    local me = db.actor and db.actor:id() or -1
+    if not (coop_actor and coop_actor.players) then return res end
+    for id in pairs(coop_actor.players()) do
+        if id ~= me then
+            pcall(function()
+                local o = level.object_by_id(id)
+                if o ~= nil and o:alive() then res[#res + 1] = { id = id, o = o, nick = nick_of(o) } end
+            end)
+        end
+    end
+    return res
+end
+
+-- the host first, then the partners (for searches that any player may make)
+function searchers()
+    local res = {}
+    if db.actor and db.actor:alive() then res[1] = { id = db.actor:id(), o = db.actor, nick = my_nick() } end
+    for _, p in ipairs(others()) do res[#res + 1] = p end
+    return res
+end
+
+-- host: is any living player within sqrt(r2) of the point? (for the story triggers that looked at the host only)
+function near(pos, r2)
+    for _, p in ipairs(searchers()) do
+        if p.o:position():distance_to_sqr(pos) <= r2 then return true end
+    end
+    return false
+end
+
+-- host: one news item for every player. name and key are string ids or plain text (a nick stays as it is)
+function news(name, key, icon, ms)
+    if alife() == nil or not db.actor then return end
+    pcall(function() db.actor:give_game_news(game.translate_string(name), game.translate_string(key), icon or "pf_actor_thought_icon", 0, ms or 5200, 0) end)
+    if coop_net and coop_net.skad_fx then
+        coop_net.skad_fx("n", name .. ";" .. key .. ";" .. (icon or "pf_actor_thought_icon") .. ";" .. tostring(ms or 5200))
+    end
+end
+
+-- COOP: skad10 -- the usual "item received / given away" line, only for the player who gets the item (kind "in" or "out")
+local function item_news(p, section, kind)
+    kind = kind or "in"
+    if db.actor and p.id == db.actor:id() then
+        pcall(news_manager.relocate_item, db.actor, kind, section)
+    else
+        coop_net.send("skitem", p.id .. ";" .. kind .. ";" .. section)
+    end
+end
+
+coop_net.register("skitem", function(payload)
+    if alife() ~= nil or db.actor == nil then return end
+    local id, kind, section = string.match(payload or "", "^(%d+);(%a+);([%w_]+)$")
+    if tonumber(id) ~= db.actor:id() then return end
+    pcall(news_manager.relocate_item, db.actor, kind, section)
+end)
+
+-- ================================================================ the pelengators of the triangulation
+local tri_sent, tri_next = false, 0      -- host
+local tri = { on = false, mask = "111", t = 0 } -- client
+local hint_shown, place_at = false, 0
+
+local function tri_host(now)
+    if now < tri_next then return end
+    tri_next = now + 1500
+    local s = story()
+    if s and s.tri == "place" and level.name() == "pripyat_full" then
+        local mask = ""
+        for i = 1, 3 do mask = mask .. ((s.placed and s.placed[i]) and "1" or "0") end
+        coop_net.send("sktri", "1;" .. mask)
+        tri_sent = true
+    elseif tri_sent then
+        tri_sent = false
+        coop_net.send("sktri", "0;111")
+    end
+end
+
+local function hide_hint()
+    if not hint_shown then return end
+    local hud = get_hud()
+    if hud then hud:RemoveCustomStatic("pf_skad_install_hint") end
+    hint_shown = false
+end
+
+local function near_site()
+    if not tri.on or time_global() - tri.t > 6000 or db.actor == nil or level.name() ~= "pripyat_full" then return false end
+    if pf_skad_finders == nil or pf_skad_finders.coop_sites == nil then return false end
+    local sites = pf_skad_finders.coop_sites()
+    local a = db.actor:position()
+    for i, p in ipairs(sites) do
+        if string.sub(tri.mask, i, i) == "0" and (p.x - a.x) ^ 2 + (p.y - a.y) ^ 2 + (p.z - a.z) ^ 2 <= 100 then return true end
+    end
+    return false
+end
+
+local function finder_item()
+    return db.actor and db.actor:object("pf_skad_finder") or nil
+end
+
+local function ask_place(item)
+    local now = time_global()
+    if now < place_at then return end
+    place_at = now + 2500
+    coop_net.send_host("skplace", tostring(item:id()))
+    hide_hint()
+end
+
+local function tri_client()
+    if not tri.on then hide_hint() return end
+    local a = db.actor
+    local show = near_site() and time_global() >= place_at and a:alive() and not a:is_talking() and finder_item() ~= nil
+        and not ActorMenu.get_actor_menu():IsShown()
+    if show and not hint_shown then
+        local hud = get_hud()
+        if hud then
+            hud:AddCustomStatic("pf_skad_install_hint", true)
+            hint_shown = true
+        end
+    elseif not show then
+        hide_hint()
+    end
+end
+
+-- client: F pressed (the engine asks before its own use action). true = the key was taken
+function on_use()
+    if alife() ~= nil or not hint_shown or db.actor == nil or db.actor:is_talking() then return false end
+    local item = finder_item()
+    if item == nil then return false end
+    ask_place(item)
+    return true
+end
+
+-- client: "install" in the inventory menu (pf_skad_finders.install)
+function client_install(item)
+    if item == nil or item:section() ~= "pf_skad_finder" then return end
+    if not near_site() then
+        if lz_nm_core then lz_nm_core.message("pf_skad_tri_far") end
+        return
+    end
+    ask_place(item)
+end
+
+coop_net.register("sktri", function(payload)
+    if alife() ~= nil then return end
+    local on, mask = string.match(payload or "", "^(%d);([01]+)$")
+    if on == nil then return end
+    tri.on, tri.mask, tri.t = on == "1", mask, time_global()
+end)
+
+coop_net.register_client("skplace", function(actor_id, payload)
+    local item = tonumber(payload)
+    if item == nil or pf_skad_finders == nil or pf_skad_finders.coop_place == nil then return end
+    guard("place", pf_skad_finders.coop_place, tonumber(actor_id), item)
+end)
+
+-- ================================================================ the assault on the Flame base
+local function assault()
+    local s = story()
+    local k = s and s.kit
+    local f = k and k.scene and k.scene.front
+    if f == nil or f.home or f.paid or k.phase == "done" then return nil end
+    return f
+end
+
+local floor_on, floor_next = false, 0 -- host
+local floor_until = 0                -- client
+
+local function set_floor(id, value)
+    if level.coop_set_health_floor then level.coop_set_health_floor(id, value) end
+end
+
+local function floor_host(now)
+    if now < floor_next then return end
+    floor_next = now + 1000
+    local active = assault() ~= nil and level.name() == "pripyat_full"
+    if not active and not floor_on then return end
+    if active ~= floor_on then nlog("health floor of the assault: " .. (active and "ON" or "OFF")) end
+    floor_on = active
+    local value = active and FLOOR or 0
+    set_floor(db.actor:id(), value)
+    for _, p in ipairs(others()) do set_floor(p.id, value) end
+    coop_net.send("skfloor", active and "1" or "0")
+end
+
+coop_net.register("skfloor", function(payload)
+    if alife() ~= nil or db.actor == nil then return end
+    local on = payload == "1"
+    floor_until = on and time_global() + 6000 or 0
+    set_floor(db.actor:id(), on and FLOOR or 0)
+end)
+
+-- no surge while the operation at PMK-169 runs and somebody is there (asked by surge_manager on the host)
+function surge_blocked()
+    local s = story()
+    local k = s and s.kit
+    if k == nil or k.scene == nil or k.phase ~= "wait" or level.name() ~= "pripyat_full" then return false end
+    if k.scene.front and k.scene.front.home then return false end
+    return coop_actor ~= nil and coop_actor.any_player_near_xz ~= nil and coop_actor.any_player_near_xz(-1420, 1420, 350 * 350) == true
+end
+
+-- ================================================================ the models of the story NPCs (the script changes them on the host only)
+local vis_next = 0
+
+local function vis_host(now)
+    if now < vis_next then return end
+    vis_next = now + 3000
+    local parts = {}
+    for id in pairs(db.storage) do
+        if type(id) == "number" then
+            pcall(function()
+                local npc = level.object_by_id(id)
+                if npc == nil or not IsStalker(npc) or not npc:alive() or string.find(npc:section(), "^pf_skad_") == nil then return end
+                local v = npc:get_visual_name()
+                if v and v ~= "" then parts[#parts + 1] = tostring(id) .. ":" .. v .. ";" end
+            end)
+        end
+    end
+    if #parts > 0 then coop_net.send("skvis", table.concat(parts)) end
+end
+
+local vis_done = {}
+coop_net.register("skvis", function(payload)
+    if alife() ~= nil then return end
+    for sid, v in string.gmatch(payload or "", "(%d+):([^;]+);") do
+        pcall(function()
+            local id = tonumber(sid)
+            local npc = level.object_by_id(id)
+            if npc == nil or not npc:alive() then return end
+            local cur = npc:get_visual_name()
+            local d = vis_done[id]
+            if cur == v or (d and d.v == v and d.cur == cur) then return end
+            npc:set_visual_name(v, true)
+            vis_done[id] = { v = v, cur = npc:get_visual_name() }
+            nlog("model of npc " .. sid .. " -> " .. v)
+        end)
+    end
+end)
+
+-- ================================================================ the gear of the partners
+local function give(p, section)
+    local o = p.o
+    return alife():create(section, o:position(), o:level_vertex_id(), o:game_vertex_id(), p.id) ~= nil
+end
+
+local function give_rounds(p, section, total)
+    local o, left = p.o, total
+    local size = system_ini():r_u32(section, "box_size")
+    if size < 1 then return end
+    while left > 0 do
+        local n = math.min(size, left)
+        if not alife():create_ammo(section, o:position(), o:level_vertex_id(), o:game_vertex_id(), p.id, n) then return end
+        left = left - n
+    end
+end
+
+-- releases up to <limit> items of <section> that the partner carries; returns the number
+local function take(p, section, limit)
+    local ids, sim = {}, alife()
+    p.o:iterate_inventory(function(_, it)
+        if it:section() == section and (limit == nil or #ids < limit) then ids[#ids + 1] = it:id() end
+    end, p.o)
+    local n = 0
+    for _, id in ipairs(ids) do
+        local se = sim:object(id, true)
+        if se and se.parent_id == p.id then
+            sim:release(se, true)
+            n = n + 1
+        end
+    end
+    return n
+end
+
+local function near_host(p, dist)
+    return db.actor:position():distance_to(p.o:position()) <= dist
+end
+
+local function holster(p)
+    coop_net.send("skholster", tostring(p.id))
+end
+
+coop_net.register("skholster", function(payload)
+    if alife() ~= nil or db.actor == nil or tonumber(payload) ~= db.actor:id() then return end
+    db.actor:activate_slot(0)
+end)
+
+local function partner_step(k, f, p, c, now)
+    -- the assault is over (or the leader hands the gear back): the issued things leave the partner too
+    local back = f ~= nil and (f.returning_gear or f.cleared or f.home or f.paid)
+    if back and (c.armed or c.step) and not c.stripped then
+        if not c.back_at then holster(p) c.back_at = now + 1500 return end
+        if now < c.back_at then return end
+        for _, sec in ipairs(ISSUED) do take(p, sec) end
+        if (c.meds or 0) > 0 then take(p, "medkit_army", MEDS_BACK) end
+        c.stripped = true
+        item_news(p, SUIT, "out")
+        nlog("gear taken back from " .. p.nick)
+        return
+    end
+    if back or k.phase == "done" or k.phase == "report" then return end
+
+    local close = near_host(p, KIT_DIST)
+    -- the assault gear of Zulus: the mission suit and the Colt go back, the exosuit, the machine gun and medkits come
+    if f and f.delivered then
+        if c.armed then return end
+        if not c.step then
+            if not close then return end
+            holster(p)
+            c.step, c.at = 1, now + 1500
+        elseif c.step == 1 and now >= c.at then
+            take(p, GEAR[1])
+            take(p, GEAR[3])
+            c.step, c.at = 2, now + 1000
+        elseif c.step == 2 and now >= c.at then
+            give(p, SUIT)
+            give(p, PKM)
+            c.step, c.meds = 3, 0
+        elseif c.step == 3 then
+            for _ = 1, math.min(10, MEDS - c.meds) do
+                if give(p, "medkit_army") then c.meds = c.meds + 1 end
+            end
+            if c.meds >= MEDS then
+                c.armed = true
+                item_news(p, SUIT)
+                item_news(p, PKM)
+                nlog("assault gear given to " .. p.nick)
+            end
+        end
+        return
+    end
+
+    if not close then return end
+    -- the backpack of the preparation
+    if not c.pack and (k.phase == "empty" or k.phase == "issue" or k.phase == "wait") then
+        if give(p, "itm_backpack") then
+            c.pack = true
+            item_news(p, "itm_backpack")
+        end
+    end
+    -- the gear of Kotov, after the host has it
+    if not c.gear and k.phase == "wait" then
+        c.gear = true
+        for _, sec in ipairs(GEAR) do
+            give(p, sec)
+            item_news(p, sec)
+        end
+        give_rounds(p, ROUNDS, ROUNDS_N)
+        nlog("mission gear given to " .. p.nick)
+    end
+end
+
+local kit_next = 0
+local function kit_host(now)
+    if now < kit_next then return end
+    kit_next = now + 1000
+    local s = story()
+    local k = s and s.kit
+    if k == nil or k.phase == "pack" then return end
+    local f = k.scene and k.scene.front
+    k.coop = k.coop or {}
+    for _, p in ipairs(others()) do
+        local c = k.coop[p.nick]
+        if c == nil then c = {} k.coop[p.nick] = c end
+        guard("kit", partner_step, k, f, p, c, now)
+    end
+end
+
+-- host: is a partner who stands with him still dressed or armed? (Kotov then answers "I asked to take everything off")
+function others_dressed()
+    if alife() == nil or db.actor == nil or lz_nm_core == nil then return false end
+    for _, p in ipairs(others()) do
+        local ok, dressed = pcall(function()
+            if not near_host(p, CLEAR_DIST) then return false end
+            local o = p.o
+            if o:item_in_slot(2) or o:item_in_slot(3) or o:item_in_slot(7) or o:item_in_slot(12) then return true end
+            local found = false
+            o:iterate_inventory(function(_, it)
+                if not found and (lz_nm_core.is_outfit_or_helmet(it) or lz_nm_core.is_weapon_mechanics_target(it)) then found = true end
+            end, o)
+            return found
+        end)
+        if ok and dressed then return true end
+    end
+    return false
+end
+
+-- ================================================================ no mutants around the PMK while "Protect the world!" is on
+-- COOP: skad10 -- simulation squads of mutants wander into the battle and kill the players. When the quest is over the
+-- simulation fills the smart terrains again by itself.
+local PMK_X, PMK_Z, PMK_R2 = -1420, 1420, 300 * 300 -- the same centre as surge_blocked (PMK-169)
+local pmk_next, pmk_told = 0, false
+local function pmk_host(now)
+    if now < pmk_next then return end
+    pmk_next = now + 3000
+    local s = story()
+    local k = s and s.kit
+    if k == nil or k.phase == "done" or level.name() ~= "pripyat_full" then return end
+    local board = sim_board and sim_board.get_sim_board()
+    if board == nil then return end
+    if not pmk_told then
+        pmk_told = true
+        nlog("PMK cleanup is on: no mutants within 300 m while the quest is active")
+    end
+    local monsters = sim_squad_scripted.is_squad_monster -- the table lives in that script, it is not a global
+    local here = game_graph():vertex(db.actor:game_vertex_id()):level_id()
+    local gone = {}
+    for _, sq in pairs(board.squads) do
+        if monsters[sq.player_id] and get_object_story_id(sq.id) == nil and sq:npc_count() > 0
+            and game_graph():vertex(sq.m_game_vertex_id):level_id() == here then
+            local p = sq.position
+            if (p.x - PMK_X) ^ 2 + (p.z - PMK_Z) ^ 2 <= PMK_R2 then gone[#gone + 1] = sq end
+        end
+    end
+    for _, sq in ipairs(gone) do
+        nlog("mutants removed from the PMK: squad " .. tostring(sq.id) .. " " .. tostring(sq:section_name()))
+        sq:remove_squad()
+    end
+    -- COOP: skad13 -- the mutants of the pseudo-alife mod are not members of simulation squads
+    if pf_pa_world == nil or pf_pa_world.debug_objects == nil then return end
+    local sim = alife()
+    for _, o in ipairs(pf_pa_world.debug_objects()) do
+        local se = o.kind == "m" and sim:object(o.id) or nil
+        if se and game_graph():vertex(se.m_game_vertex_id):level_id() == here then
+            local obj = level.object_by_id(o.id)
+            local p = obj and obj:position() or se.position
+            if (p.x - PMK_X) ^ 2 + (p.z - PMK_Z) ^ 2 <= PMK_R2 then
+                nlog("mutant removed from the PMK: " .. tostring(se:name()))
+                sim:release(se, true)
+            end
+        end
+    end
+end
+
+-- ================================================================ the achievement "Shield of Duty" for every player
+-- COOP: skad10 -- the Skadovsk script shows it to the host only (called from its award_shield)
+function shield_awarded()
+    if alife() ~= nil then coop_net.send("skshield", "1") end
+end
+
+coop_net.register("skshield", function()
+    if alife() ~= nil or db.actor == nil then return end
+    local tr = game.translate_string
+    pcall(xr_sound.set_sound_play, db.actor:id(), "pda_tips")
+    pcall(function()
+        db.actor:give_game_news(string.format(tr("pf_history_achievement_received"), tr("pf_skad_duty_shield_name")),
+            tr("pf_skad_duty_shield_descr"), "pf_skad_duty_shield_news", 0, 10000)
+    end)
+end)
+
+-- COOP: skad13 -- the statistics of a client ask the condition of the mod, and a client has no state of the quest:
+-- the host repeats whether the achievement is earned
+local shield_next, shield_have, shield_wrapper = 0, false, nil
+
+local function shield_host(now)
+    if now < shield_next then return end
+    shield_next = now + 5000
+    coop_net.send("skshield_have", pf_skad_orders.shield_earned() and "1" or "0")
+end
+
+coop_net.register("skshield_have", function(have)
+    if alife() ~= nil or pf_skad_orders == nil then return end
+    shield_have = have == "1"
+    local current = pf_skad_orders.shield_earned
+    if current ~= shield_wrapper then
+        shield_wrapper = function(...) -- the statistics call it without arguments, the dialogs with them
+            if shield_have and select("#", ...) == 0 then return true end
+            return current(...)
+        end
+        pf_skad_orders.shield_earned = shield_wrapper
+    end
+end)
+
+-- ================================================================
+function tick()
+    if db.actor == nil or coop_net == nil or pf_skad_orders == nil then return end
+    local now = time_global()
+    if alife() == nil then
+        guard("tri_client", tri_client)
+        if floor_until > 0 and now > floor_until then
+            floor_until = 0
+            guard("floor_off", set_floor, db.actor:id(), 0)
+        end
+        return
+    end
+    guard("tri_host", tri_host, now)
+    guard("floor_host", floor_host, now)
+    guard("vis_host", vis_host, now)
+    guard("kit_host", kit_host, now)
+    guard("pmk_host", pmk_host, now)
+    guard("shield_host", shield_host, now)
+end

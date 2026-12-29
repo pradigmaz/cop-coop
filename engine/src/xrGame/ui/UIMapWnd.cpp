@@ -820,6 +820,8 @@ void CUIMapWnd::Reset()
 #include "../map_spot.h"
 #include "../GameTask.h"
 
+extern shared_str g_coop_pda_task; // COOP: tpq2 (GametaskManager.cpp)
+
 void CUIMapWnd::SpotSelected( CUIWindow* w )
 {
 	CMapSpot* sp	= smart_cast<CMapSpot*>( w );
@@ -831,6 +833,7 @@ void CUIMapWnd::SpotSelected( CUIWindow* w )
 	CGameTask* t	= Level().GameTaskManager()->HasGameTask( sp->MapLocation(), true );
 	if ( t )
 	{
+		g_coop_pda_task = t->m_ID; // COOP: tpq2
 		Level().GameTaskManager()->SetActiveTask( t );
 	}
 }

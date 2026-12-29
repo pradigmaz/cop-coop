@@ -31,6 +31,10 @@ local patch_bunker_actions -- COOP: bunkA1 (defined below, after as_player)
 local scan_client_walk -- COOP: bunkB2-fwd (defined below, after b_players)
 local upgrade_reconcile -- COOP: bunkC1-fwd (defined below, after b_players)
 local qfix1_host_tick -- COOP: qfix1-fwd (defined at the end of the file)
+local patch_rewards -- COOP: talk20-fwd (defined after as_player)
+local sk_state_tick -- COOP: talk21-fwd (defined at the end of the file)
+local listening = nil -- COOP: talk20 -- CLIENT: the npc id (string) of the story dialog that this player listens to
+local rt_client = nil -- CLIENT: { npc = id } while this player has a window with choices (moved up by talk20: on_end needs it)
 local veto_msg_t = -100000
 local f_msg_t = -100000
 
@@ -57,9 +61,29 @@ local function profile_of(obj)
     return ""
 end
 
-local function is_story_npc(obj)
-    if obj == nil then return false end
-    return STORY_PROFILES[profile_of(obj)] == true
+-- COOP: talk20 -- is this a story NPC NOW (host only)? Romka at Yanov and Novikov are ordinary until their special line is open (decision of Nikita 2026-12-28)
+local function story_now(npc)
+    if npc == nil then return false end
+    -- COOP: skad9 -- after "protect the world" (the assault is paid and done) Skull gives the daily patrols: any player alone may take one
+    if profile_of(npc) == "pf_skad_skull" then
+        local done = false
+        pcall(function() local s = pf_skad_orders.state() done = s ~= nil and s.kit ~= nil and s.kit.phase == "done" end)
+        if done then return false end
+    end
+    if STORY_PROFILES[profile_of(npc)] then return true end
+    local ok, res = pcall(function()
+        if npc:section() == "pf_yanov_freedom_sitter" then
+            return pf_skad_sweep ~= nil and pf_skad_sweep.coop_romka_story ~= nil and pf_skad_sweep.coop_romka_story() == true
+        end
+        if npc:section() == "pf_yanov_nitro" then -- COOP: skad9 -- Azot: a story NPC while the triangulation line is open (as Novikov)
+            return pf_skad_orders ~= nil and pf_skad_orders.ask_nitro ~= nil and pf_skad_orders.ask_nitro() == true
+        end
+        if npc:character_name() == game.translate_string("jup_b6_scientist_novikov") then
+            return pf_skad_orders ~= nil and pf_skad_orders.ask_novikov ~= nil and pf_skad_orders.ask_novikov() == true
+        end
+        return false
+    end)
+    return ok and res == true
 end
 
 local function is_alive(obj)
@@ -138,45 +162,63 @@ function approacher(match, post_pos)
     return nil
 end
 
+-- COOP: talk20 -- who takes part in a story dialog with <npc>. Without forced_r (F): every living player must be within RADIUS of the NPC, the far ones are returned.
+-- Noticed by the NPC (forced_r): the player who was noticed and everybody within forced_r of him or of the NPC (the host is NOT added from far away)
+local function collect(npc, who, forced_r)
+    local npos = npc:position()
+    local parts, far, idlist = {}, {}, {}
+    for id, o in pairs(coop_actor.players()) do
+        if is_alive(o) then
+            local take = false
+            if forced_r then
+                take = (who ~= nil and (id == who:id() or o:position():distance_to(who:position()) <= forced_r)) or o:position():distance_to(npos) <= forced_r
+            elseif o:position():distance_to(npos) > RADIUS then
+                far[#far + 1] = tostring(o:name())
+            else
+                take = true
+            end
+            if take then
+                parts[id] = tostring(o:name())
+                idlist[#idlist + 1] = tostring(id)
+            end
+        end
+    end
+    return parts, far, idlist
+end
+
+local function refuse_far(far)
+    local now = time_global()
+    if now - veto_msg_t > 3000 then -- F held down must not flood the screens
+        veto_msg_t = now
+        local nicks = table.concat(far, ", ")
+        coop_net.send("talkmsg", "far|" .. nicks)
+        tip(far_text(nicks))
+        clog("[coop-talk] refused, too far: " .. nicks)
+    end
+end
+
 local function gate(npc_id)
     if alife() == nil then return 0 end -- a client never gets here (the engine sends clients to client_f)
     local npc = level.object_by_id(npc_id)
-    if npc == nil or not is_story_npc(npc) then return 0 end -- an ordinary NPC: nothing changes
+    if npc == nil or not story_now(npc) then return 0 end -- an ordinary NPC: nothing changes
+    if session and session.chooser then -- COOP: talk20 -- another player leads a story dialog right now
+        if time_global() - veto_msg_t > 3000 then
+            veto_msg_t = time_global()
+            tip(tr("pf_fa_coop_talk_busy"))
+        end
+        return 2
+    end
     -- the host starts a new dialog, so a session that is still registered is stale (its end message was lost): close it, the clients leave the listener mode
     if session then end_session("restart") end
 
     local forced = npc_start
     npc_start = nil
     if forced and time_global() - forced.t > 1000 then forced = nil end
-    local npos = npc:position()
-    local center = forced and forced.who and level.object_by_id(forced.who) or db.actor
-    local parts, far, idlist = {}, {}, {}
-    for id, o in pairs(coop_actor.players()) do
-        if is_alive(o) then
-            local nick = tostring(o:name())
-            if forced then
-                if id == db.actor:id() or o:position():distance_to(center:position()) <= forced.r then
-                    parts[id] = nick
-                    idlist[#idlist + 1] = tostring(id)
-                end
-            elseif o:position():distance_to(npos) > RADIUS then
-                far[#far + 1] = nick
-            else
-                parts[id] = nick
-                idlist[#idlist + 1] = tostring(id)
-            end
-        end
-    end
+    local who = forced and forced.who and level.object_by_id(forced.who) or db.actor
+    local parts, far, idlist = collect(npc, who, forced and forced.r)
 
     if #far > 0 then
-        local now = time_global()
-        if now - veto_msg_t > 3000 then -- F held down must not flood the screens
-            veto_msg_t = now
-            local nicks = table.concat(far, ", ")
-            coop_net.send("talkmsg", "far|" .. nicks)
-            tip(far_text(nicks))
-            clog("[coop-talk] refused, too far: " .. nicks)
-        end
+        refuse_far(far)
         return 2
     end
 
@@ -201,26 +243,27 @@ end
 
 function host_abort(npc_id)
     pcall(function()
-        if session and session.npc_id == npc_id then end_session("abort") end
+        if session and session.npc_id == npc_id and not session.chooser then end_session("abort") end -- COOP: talk20
     end)
 end
 
 function host_line(speaker, text, i_am)
     pcall(function()
-        if session then coop_net.send("talkline", (i_am and "1" or "0") .. "|" .. tostring(speaker) .. "|" .. tostring(text)) end
+        if session and not session.chooser then coop_net.send("talkline", (i_am and "1" or "0") .. "|" .. tostring(speaker) .. "|" .. tostring(text)) end -- COOP: talk20
     end)
 end
 
 -- an iconed line of the dialog ("item received" with the icon): the engine calls this on the host (UITalkWnd AddIconedMessage), the clients show it in the mirror window
 function host_iconed(caption, text, texture, templ)
     pcall(function()
-        if session then
+        if session and not session.chooser then -- COOP: talk20
             coop_net.send("talkicon", table.concat({ tostring(caption), tostring(text), tostring(texture), tostring(templ) }, "\1"))
         end
     end)
 end
 
 function host_end()
+    if session and session.chooser then return end -- COOP: talk20 -- a window of the host closed; the dialog is led by another player
     pcall(function() end_session("closed") end)
 end
 
@@ -277,6 +320,8 @@ end
 function host_tick()
     patch_actions()
     pcall(patch_bunker_actions) -- COOP: bunkA1 (the Colonel at the bunker)
+    pcall(function() if patch_rewards then patch_rewards() end end) -- COOP: talk20
+    pcall(function() if sk_state_tick then sk_state_tick() end end) -- COOP: talk21 (talk hint and attitude of the Skadovsk people)
     pcall(rt_host_tick) -- COOP: talk4 (class B: the talks of the clients)
     pcall(host_talk_busy_tick) -- COOP: talk8
     pcall(function() coop_net.npcspot_host_tick() end) -- COOP: talk8 (the map icons of NPC go to the clients)
@@ -298,7 +343,7 @@ function host_tick()
             end_session("npc gone or dead")
             return
         end
-        if now - s.t0 > 3000 and db.actor ~= nil and not db.actor:is_talking() then
+        if not s.chooser and now - s.t0 > 3000 and db.actor ~= nil and not db.actor:is_talking() then -- COOP: talk20
             end_session("host is not talking any more")
         end
     end)
@@ -388,15 +433,7 @@ function client_f(npc_id)
     local ok, err = pcall(function()
         local o = level.object_by_id(npc_id)
         if o == nil then return end
-        local now = time_global()
-        if is_story_npc(o) then
-            if now - f_msg_t > 2000 then
-                f_msg_t = now
-                tip(tr("pf_fa_coop_talk_host_only"))
-            end
-            return
-        end
-        rt_client_request(o, npc_id) -- COOP: talk4 (class B: an ordinary NPC, the host runs the dialog)
+        rt_client_request(o, npc_id) -- COOP: talk4, talk20 (story and ordinary NPC: the host runs the dialog)
     end)
     if not ok then clog("[coop-talk] client_f error: " .. tostring(err)) end
 end
@@ -415,6 +452,7 @@ local function on_begin(payload)
     local started = false
     if level.coop_talk_set_host then level.coop_talk_set_host(tonumber(host) or 0) end -- the left portrait of the mirror window = the host's player
     if level.coop_talk_watch then started = level.coop_talk_watch(tonumber(npc), true) end
+    listening = started and npc or nil -- COOP: talk20
     clog("[coop-talk] listening to npc=" .. tostring(npc) .. ": " .. tostring(started))
 end
 
@@ -424,14 +462,14 @@ local function on_hb(payload)
 end
 
 local function on_line(payload)
-    if alife() ~= nil then return end
+    if alife() ~= nil or not listening or rt_client then return end -- COOP: talk20
     local who, speaker, text = string.match(payload, "^(%d)|([^|]*)|(.*)$")
     if not who then return end
     if level.coop_talk_line then level.coop_talk_line(speaker, text, who == "1") end
 end
 
 local function on_icon(payload)
-    if alife() ~= nil then return end
+    if alife() ~= nil or not listening or rt_client then return end -- COOP: talk20
     local caption, text, texture, templ = string.match(payload or "", "^([^\1]*)\1([^\1]*)\1([^\1]*)\1([^\1]*)$")
     if not text then return end
     if level.coop_talk_iconed then level.coop_talk_iconed(caption, text, texture, templ) end
@@ -439,9 +477,14 @@ end
 
 local function on_end(payload)
     if alife() ~= nil then return end
+    local npc, flag = string.match(payload, "^(%d*)|?(.*)$")
+    -- COOP: talk20 -- only the listeners and the player who leads this dialog (before: any open window of a client was closed)
+    local lead = rt_client ~= nil and tostring(rt_client.npc) == npc
+    if not lead and listening ~= npc then return end
+    listening = nil
+    if lead then rt_client = nil end
     local was = level.coop_talk_watching and level.coop_talk_watching()
     if level.coop_talk_watch then level.coop_talk_watch(0, false) end
-    local npc, flag = string.match(payload, "^(%d*)|?(.*)$")
     if was and flag == "f" then
         pcall(function() level.add_complex_effector("fade_in_out", 8914) end)
     end
@@ -475,7 +518,7 @@ local SEP = "\1"
 local RT_MAX_DIST = 12                       -- metres, the player to the NPC (the client has checked the look and the range itself; the host only refuses an absurd request)
 local rt = {}                                -- HOST: the talks by player id: { npc = id, t0, last_hb }
 local rt_last_req = {}                       -- HOST: anti flood per player
-local rt_client = nil                        -- CLIENT: { npc = id } while this player has the window of such a talk
+-- rt_client is declared at the top (talk20)
 local rt_wait_t = -100000                    -- CLIENT: anti flood of the F key
 local rt_qn = 0                              -- CLIENT: the number of the choice in the list
 local rt_active_client = nil                 -- HOST: actor_id while as_player() executes for a remote client
@@ -659,6 +702,45 @@ local function b_owner(section)
     return nil
 end
 
+-- COOP: items12 -- for the story scripts: the living players (the host first), with <npc> and <radius> only those near it
+function players_near(npc, radius)
+    local list, all = {}, b_players()
+    if #all == 0 then return { db.actor } end
+    for _, p in ipairs(all) do
+        if npc == nil or radius == nil or p.obj:position():distance_to(npc:position()) <= radius then list[#list + 1] = p.obj end
+    end
+    return list
+end
+
+-- the first living player who carries <section> (the host first), or nil
+function carrier(section)
+    local p = b_owner(section)
+    if p then return p.obj end
+    if db.actor and #b_players() == 0 and db.actor:object(section) then return db.actor end
+    return nil
+end
+
+-- COOP: talk24 -- the living player with this actor id (the one who chose a reward), nil = nobody: the host gets it
+function payee(actor_id)
+    if not actor_id then return nil end
+    for _, p in ipairs(b_players()) do
+        if p.id == actor_id then return p.obj end
+    end
+    return nil
+end
+
+-- the line "received" for one client (news_manager shows it only on the own screen)
+function news_item(actor_id, section, count)
+    coop_net.send("skri", tostring(actor_id) .. ";" .. tostring(section) .. ";" .. tostring(count))
+end
+
+coop_net.register("skri", function(payload)
+    if alife() ~= nil or db.actor == nil then return end
+    local id, sec, cnt = string.match(payload or "", "^(%d+);([^;]+);(%d+)$")
+    if tonumber(id) ~= db.actor:id() then return end
+    pcall(news_manager.relocate_item, db.actor, "in", sec, tonumber(cnt))
+end)
+
 local function b_has_case(_first, _second)
     return b_owner(B_CASE) ~= nil
 end
@@ -748,11 +830,36 @@ patch_bunker_actions = function()
 end
 
 
+-- COOP: talk20 -- the lines of a story dialog led by <actor_id> also go to the listeners and to the window of the host
+local function story_fanout(actor_id, s, ev)
+    local kind, rest = string.match(ev, "^([^\1]*)\1?(.*)$")
+    if kind == "L" then
+        local who, raw = string.match(rest, "^([^\1]*)\1(.*)$")
+        if not who then return end
+        local o = level.object_by_id(who == "1" and actor_id or s.npc)
+        local speaker = ""
+        if o ~= nil then speaker = tostring(who == "1" and o:name() or o:character_name()) end
+        local text = tr(raw)
+        coop_net.send("talkline", who .. "|" .. speaker .. "|" .. text)
+        if session and session.host_mirror and level.coop_talk_line then level.coop_talk_line(speaker, text, who == "1") end
+    elseif kind == "I" then
+        local cap, txt, tex, tpl = string.match(rest, "^([^\1]*)\1([^\1]*)\1([^\1]*)\1(.*)$")
+        if not txt then return end
+        coop_net.send("talkicon", rest)
+        if session and session.host_mirror and level.coop_talk_iconed then level.coop_talk_iconed(cap, txt, tex, tpl) end
+    end
+end
+
 local function rt_flush(actor_id)
+    local s = rt[actor_id]
     for _ = 1, 64 do
         local ev = level.coop_rtalk_poll(actor_id)
         if ev == nil or ev == "" then return end
         coop_net.send("rtev", tostring(actor_id) .. SEP .. ev)
+        if s and s.story then
+            local ok, err = pcall(story_fanout, actor_id, s, ev)
+            if not ok then clog("[coop-talk] story fanout: " .. tostring(err)) end
+        end
     end
 end
 
@@ -765,6 +872,11 @@ local function rt_end(actor_id, reason)
     if not s then return end
     rt[actor_id] = nil
     pcall(level.coop_rtalk_end, actor_id)
+    if s.story and session and session.chooser == actor_id then -- COOP: talk20 -- the listeners first (the fade), then the player who led
+        local host_mirror = session.host_mirror
+        end_session(reason)
+        if host_mirror and level.coop_talk_watch then pcall(level.coop_talk_watch, 0, false) end
+    end
     coop_net.send("rtend", tostring(actor_id) .. SEP .. tostring(reason or ""))
     coop_net.send("rtbusy", tostring(s.npc) .. "|0")
     clog("[coop-talk] class B end player=" .. tostring(actor_id) .. " npc=" .. tostring(s.npc) .. " reason=" .. tostring(reason))
@@ -810,6 +922,121 @@ local function patch_savka_trade()
     clog("[coop-talk] Savka open_category wrapped")
 end
 
+-- ================================================================ COOP: talk20 -- a STORY dialog led by a player who is not the host
+-- He pressed F (everybody must be near) or the NPC noticed him (npc_talk_to). The dialog runs on the HOST exactly like his own (db.actor = the host: one story memory, the scripts unchanged),
+-- only the choices go to that player; the other participants (the host too, if he is near) see the same window without choices. The rewards go to the player who leads.
+local story_chooser = nil -- HOST: set while the phrases of such a dialog run
+local story_retry = {}
+
+function story_actor() return story_chooser end
+
+local function story_start(actor_id, npc, forced_r)
+    if db.actor == nil or level.coop_rtalk_begin_as == nil then return false end
+    local npc_id = npc:id()
+    local pl = level.object_by_id(actor_id)
+    if pl == nil or not is_alive(pl) or not is_alive(db.actor) then return false end
+    if not forced_r and not npc:is_talk_enabled() then return false end
+    if session or rt[actor_id] or level.coop_rtalk_busy(npc_id) then
+        rt_deny(actor_id, "busy")
+        return false
+    end
+    local parts, far, idlist = collect(npc, pl, forced_r)
+    if #far > 0 then
+        refuse_far(far)
+        return false
+    end
+    local host_id = db.actor:id()
+    if parts[host_id] and db.actor:is_talking() then
+        rt_deny(actor_id, "busy")
+        return false
+    end
+    pcall(level.coop_rtalk_end, actor_id)
+    local now = time_global()
+    session = { npc_id = npc_id, parts = parts, t0 = now, last_hb = now, fade = false, radio_done = false, chooser = actor_id }
+    story_chooser = actor_id
+    local ok, code = pcall(level.coop_rtalk_begin_as, npc_id, actor_id, host_id)
+    story_chooser = nil
+    if not ok or code ~= 0 then
+        clog("[coop-talk] story not started player=" .. tostring(actor_id) .. " npc=" .. tostring(npc_id) .. " code=" .. tostring(code))
+        session = nil
+        pcall(level.coop_rtalk_end, actor_id)
+        if code == 1 then rt_deny(actor_id, "busy") end
+        return false
+    end
+    rt[actor_id] = { npc = npc_id, t0 = now, last_hb = now, story = true }
+    coop_net.send("rtbusy", tostring(npc_id) .. "|1")
+    coop_net.send("rtflag", tostring(npc_id) .. "|0|0") -- no trade / upgrade in the story window
+    coop_net.send("rtbegin", tostring(actor_id) .. "|" .. tostring(npc_id))
+    local others = {}
+    for _, sid in ipairs(idlist) do
+        if tonumber(sid) ~= actor_id and tonumber(sid) ~= host_id then others[#others + 1] = sid end
+    end
+    coop_net.send("talkbegin", tostring(npc_id) .. "|" .. table.concat(others, ",") .. "|" .. tostring(actor_id))
+    if parts[host_id] and level.coop_talk_watch_host then
+        if level.coop_talk_set_host then level.coop_talk_set_host(actor_id) end
+        local okw, res = pcall(level.coop_talk_watch_host, npc_id)
+        session.host_mirror = okw and res == true
+    end
+    rt_flush(actor_id)
+    clog("[coop-talk] story begin player=" .. tostring(actor_id) .. " npc=" .. tostring(npc_id) .. " participants=" .. table.concat(idlist, ",") .. " host_window=" .. tostring(session and session.host_mirror))
+    return true
+end
+
+-- an NPC noticed <who> (the guard at Skadovsk). true = that player is not the host: the dialog runs for him, the caller must not open the window of the host
+function npc_talk_to(radius, who, npc)
+    if who == nil or db.actor == nil or who:id() == db.actor:id() or level.coop_rtalk_begin_as == nil then
+        npc_starts(radius, who)
+        return false
+    end
+    local id, now = who:id(), time_global()
+    if not rt[id] and now - (story_retry[id] or -100000) >= 1500 then
+        story_retry[id] = now
+        local ok, err = pcall(story_start, id, npc, radius)
+        if not ok then clog("[coop-talk] npc_talk_to: " .. tostring(err)) end
+    end
+    return true
+end
+
+-- the rewards of the story: while a client leads, these actions run with db.actor = his body (money, items and the lines "received" go to him)
+local REWARDS = {
+    pf_skad_sweep = { "take_vss", "take_cash", "finish_report" },
+    pf_skad_orders = { "medusa" },
+    pf_skad_patrol = { "pay" },
+    pf_skad_romka = { "take_suit", "take_artifact" },
+}
+local reward_done = {}
+
+local function reward_wrap(orig, label)
+    return function(first, second, ...)
+        local who = story_chooser
+        local host = db.actor
+        local pl = who and level.object_by_id(who)
+        if pl == nil or host == nil then return orig(first, second, ...) end
+        if first ~= nil and first:id() == host:id() then first = pl end
+        if second ~= nil and second:id() == host:id() then second = pl end
+        local ok, err = as_player(who, function() return orig(first, second) end)
+        if not ok then clog("[coop-talk] story reward " .. label .. " failed: " .. tostring(err)) end
+    end
+end
+
+patch_rewards = function()
+    for mod, names in pairs(REWARDS) do
+        if not reward_done[mod] then
+            local ok, m = pcall(function() return _G[mod] end)
+            if ok and type(m) == "table" then
+                reward_done[mod] = true
+                for _, n in ipairs(names) do
+                    if type(m[n]) == "function" then
+                        m[n] = reward_wrap(m[n], mod .. "." .. n)
+                    else
+                        clog("[coop-talk] story reward " .. mod .. "." .. n .. " not found")
+                    end
+                end
+            end
+        end
+    end
+end
+
 local function on_rtreq(actor_id, payload)
     if alife() == nil or not level.coop_rtalk_begin then return end
     actor_id = tonumber(actor_id)
@@ -822,8 +1049,13 @@ local function on_rtreq(actor_id, payload)
     local npc = level.object_by_id(npc_id)
     local pl = level.object_by_id(actor_id)
     if npc == nil or pl == nil or not is_alive(npc) or not is_alive(pl) then return end
-    if is_story_npc(npc) then return end -- the story NPC have the shared dialog of the host (class A)
     if pl:position():distance_to(npc:position()) > RT_MAX_DIST then return end
+    if story_now(npc) then -- COOP: talk20
+        patch_rewards()
+        local ok, err = pcall(story_start, actor_id, npc, nil)
+        if not ok then clog("[coop-talk] story start: " .. tostring(err)) end
+        return
+    end
     pcall(level.coop_rtalk_end, actor_id) -- COOP: talk7 -- no Lua session: whatever the engine still holds for this player is a leftover of a failed start
     if level.coop_rtalk_busy(npc_id) then
         rt_deny(actor_id, "busy")
@@ -860,7 +1092,14 @@ local function on_rtpick(actor_id, payload)
     actor_id = tonumber(actor_id)
     if not actor_id or not rt[actor_id] then return end
     local pick = tostring(payload or "")
-    local ok, res = as_player(actor_id, function() return level.coop_rtalk_pick(actor_id, pick) end)
+    local ok, res
+    if rt[actor_id].story then -- COOP: talk20 -- db.actor stays the host
+        story_chooser = actor_id
+        ok, res = pcall(level.coop_rtalk_pick, actor_id, pick)
+        story_chooser = nil
+    else
+        ok, res = as_player(actor_id, function() return level.coop_rtalk_pick(actor_id, pick) end)
+    end
     if not ok then clog("[coop-talk] class B pick error (" .. pick .. "): " .. tostring(res)) end
     rt_flush(actor_id)
 end
@@ -992,9 +1231,12 @@ function rt_host_tick()
             rt_end(aid, "npc or player gone or dead")
         elseif now - s.t0 > 1500 and not pl:is_talking() then
             rt_end(aid, "the player is not talking any more (npc is_talking=" .. tostring(npc:is_talking()) .. ")")
+        elseif s.story and now - s.t0 > 1500 and not npc:is_talking() then -- COOP: talk20
+            rt_end(aid, "the story talk is over")
         elseif now - s.last_hb >= 1000 then
             s.last_hb = now
             coop_net.send("rthb", tostring(aid))
+            if s.story and session and session.host_mirror and level.coop_talk_ping then level.coop_talk_ping() end -- COOP: talk20
         end
     end
 end
@@ -1170,6 +1412,11 @@ local function on_rttrade(payload)
         end)
         clog("[coop-talk] Savka policy on the client for npc " .. id .. ": " .. tostring(ok) .. (ok and "" or (" " .. tostring(err))))
     end
+    -- COOP: skad9 trade -- Boroda and Noah: the copy of the NPC on a client has no trade tables of its own (prices 0, everything "sells")
+    if snpc ~= nil and pf_skad_trade ~= nil and pf_skad_trade.coop_client_policy ~= nil then
+        local ok, err = pcall(pf_skad_trade.coop_client_policy, snpc)
+        if not ok then clog("[coop-talk] Skadovsk trade policy on the client for npc " .. id .. ": " .. tostring(err)) end
+    end
 end
 coop_net.register("rttrade", on_rttrade)
 
@@ -1197,6 +1444,24 @@ local function on_rtcat(payload)
     clog("[coop-talk] category " .. tostring(category) .. ": " .. tostring(ok) .. " " .. tostring(res))
 end
 coop_net.register("rtcat", on_rtcat)
+
+-- COOP: skad9 trade -- the dialog line "show me your goods" of Boroda / Noah runs on the host; a partner opens the window on his own machine
+function coop_open_remote(npc)
+    local aid = nil
+    pcall(function() aid = db.actor:id() end)
+    if alife() == nil or aid == nil or rt[aid] == nil or npc == nil then return false end
+    coop_net.send("rtopentrade", tostring(aid) .. "|" .. tostring(npc:id()))
+    clog("[coop-talk] trade window -> player " .. tostring(aid))
+    return true
+end
+
+coop_net.register("rtopentrade", function(payload)
+    if alife() ~= nil then return end
+    local aid, npc_s = string.match(payload or "", "^(%d+)|(%d+)$")
+    if not aid or tonumber(aid) ~= my_id() or not rt_client then return end
+    local ok, err = pcall(function() db.actor:switch_to_trade() end)
+    if not ok then clog("[coop-talk] trade window: " .. tostring(err)) end
+end)
 
 -- ==== COOP: qfix1 BEGIN (the IRC NPC hates ONLY the insulting player; the quests of the A-Life NPC (pf_paq) look at EVERY player; the enemy list goes to the clients; the Nocturne diag is gone, qfix4)
 -- (A) IRC NPC (pf_irc_npc_jobs of Kord): insult() runs with db.actor = the insulter, but the background update() of Kord re-applies the saved hostility to db.actor = the HOST body
@@ -1476,5 +1741,63 @@ local function q_on_enemies(payload)
     end
 end
 coop_net.register("enemies", q_on_enemies)
+
+-- ==== COOP: talk21 -- the Skadovsk people on the clients: may one talk to them (the hint "Talk" is set by scripts on the host only) and how they treat the player.
+-- The story scripts set the relation to the HOST only (the zombied brother of Kurenkov was an enemy for a client), and a stray shot of a client made all Skadovsk hostile to him.
+-- Rule: who is not an enemy of the host is not an enemy of the other players either, with the same attitude.
+local sk_next = 0
+
+sk_state_tick = function()
+    if alife() == nil or not db.actor or not coop_actor or not coop_actor.players or level.coop_talk_watch_host == nil then return end
+    local now = time_global()
+    if now < sk_next then return end
+    sk_next = now + 2000
+    local host_id = db.actor:id()
+    local others = {}
+    for id, pl in pairs(coop_actor.players()) do
+        if id ~= host_id and pl and pl:alive() then others[#others + 1] = pl end
+    end
+    if #others == 0 then return end
+    local parts = {}
+    for id, _ in pairs(db.storage) do
+        if type(id) == "number" and id ~= host_id then
+            pcall(function()
+                local npc = level.object_by_id(id)
+                if npc == nil or not IsStalker(npc) or not npc:alive() or string.find(npc:section(), "^pf_skad_") == nil then return end
+                local gw = "x"
+                if npc:relation(db.actor) ~= game_object.enemy then
+                    gw = math.floor(npc:general_goodwill(db.actor))
+                    for _, pl in ipairs(others) do
+                        if npc:relation(pl) == game_object.enemy then
+                            npc:force_set_goodwill(gw, pl)
+                            npc:enable_memory_object(pl, false)
+                        elseif math.abs(npc:general_goodwill(pl) - gw) > 1 then
+                            npc:force_set_goodwill(gw, pl)
+                        end
+                    end
+                end
+                parts[#parts + 1] = tostring(id) .. ":" .. (npc:is_talk_enabled() and "1" or "0") .. ":" .. tostring(gw) .. ";"
+            end)
+        end
+    end
+    if #parts > 0 then coop_net.send("skstate", table.concat(parts)) end
+end
+
+coop_net.register("skstate", function(payload)
+    if alife() ~= nil or db.actor == nil or level.coop_talk_watch_host == nil then return end -- (an old DLL crashes in force_set_goodwill on a client)
+    for sid, talk, gw in string.gmatch(payload or "", "(%d+):([01]):(%-?[%dx]+);") do
+        pcall(function()
+            local npc = level.object_by_id(tonumber(sid))
+            if npc == nil or not npc:alive() then return end
+            if talk == "0" then
+                if npc:is_talk_enabled() then npc:disable_talk() end
+            elseif not npc:is_talk_enabled() then
+                npc:enable_talk()
+            end
+            local want = tonumber(gw)
+            if want and math.abs(npc:general_goodwill(db.actor) - want) > 1 then npc:force_set_goodwill(want, db.actor) end
+        end)
+    end
+end)
 
 -- ==== COOP: qfix1 END

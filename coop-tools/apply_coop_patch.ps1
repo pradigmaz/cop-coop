@@ -154,6 +154,15 @@ function Plan-LiteralMultiIfInstalled([string[]]$files, [string]$label, [string]
     if (-not (Test-Path -LiteralPath $files[0])) { Write-Host "[SKIP]    $label (addon not installed: $($files[0]))"; return }
     Plan-LiteralMulti $files $label $marker $old $new
 }
+# An edit that adds one block at the end of a file (a later definition of a function replaces the earlier one).
+function Plan-Append([string]$file, [string]$label, [string]$marker, [string]$block) {
+    if (-not (Test-Path -LiteralPath $file)) { Write-Host "[MISSING] $label : $file"; $script:problems++; return }
+    $text = Get-CurrentText $file
+    if ($text.Contains($marker)) { Write-Host "[ALREADY] $label"; return }
+    if (-not $text.EndsWith("`n")) { $text += "`n" }
+    $pending[$file] = $text + $block
+    Write-Host "[WILL]    $label"
+}
 # An edit whose own new text is changed by a LATER edit (edit 44 changes the text of hunks 10 and 16): it counts as done when ANY of the markers is in the file.
 function Plan-LiteralMultiAny([string[]]$files, [string]$label, [string[]]$markers, [string]$old, [string]$new) {
     for ($i = 0; $i -lt $files.Count; $i++) {
@@ -8939,6 +8948,849 @@ $n = @'
 '@
 $n = $n.Replace("`r`n", "`n")
 Plan-LiteralMulti $skadLoft 'pf_skad_loft.script: PDA message for every player (edit 66)' '-- COOP: skad7 news_loft' $o $n
+
+$o = @'
+    if not on_approach(p,post.pos) or not slot or not actor:alive() or actor:is_talking()
+        or actor:IsInCar() or level.main_input_receiver() then return now+60 end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    local mine = who:id()==actor:id() -- COOP: talk20 gate_wait (the window/car of the host does not block the other players)
+    if not on_approach(p,post.pos) or not slot or not actor:alive()
+        or (mine and (actor:is_talking() or actor:IsInCar() or level.main_input_receiver())) then return now+60 end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadGate 'pf_skad_gate.script: Kabanov: host conditions only when the host is noticed (edit 67)' '-- COOP: talk20 gate_wait' $o $n
+
+$o = @'
+    if coop_talk and coop_talk.npc_starts then coop_talk.npc_starts(10,who) end -- COOP: skad5 gate_group
+    actor:run_talk_dialog(npc,true)
+    if not npc:is_talking() then release() end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    -- COOP: skad5 gate_group (npc_talk_to sets the group itself when the noticed player is the host)
+    if coop_talk and coop_talk.npc_talk_to and coop_talk.npc_talk_to(10,who,npc) then -- COOP: talk20 gate_remote
+        scene.remote = true
+    else
+        actor:run_talk_dialog(npc,true)
+    end
+    if not npc:is_talking() then
+        local remote = scene.remote
+        release()
+        if remote then return now+1500 end
+    end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadGate 'pf_skad_gate.script: Kabanov: the noticed player leads the dialog (edit 67)' '-- COOP: talk20 gate_remote' $o $n
+
+$o = @'
+        if scene.slot~=slot or not npc or not npc:is_talking() or not actor:is_talking() then
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+        if scene.slot~=slot or not npc or not npc:is_talking() or (not scene.remote and not actor:is_talking()) then -- COOP: talk20 gate_hold
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadGate 'pf_skad_gate.script: Kabanov: the scene of another player does not need the window of the host (edit 67)' '-- COOP: talk20 gate_hold' $o $n
+
+$o = @'
+local function medicine_bundle()
+    if medicine_stage()~=1 or not can_talk_starokon() then return end
+    local left={drug_coagulant=5,medkit_scientic=2}
+    local bundle={}
+    db.actor:iterate_inventory(function(_,item)
+        local sec=item:section()
+        if left[sec] and left[sec]>0 then
+            bundle[#bundle+1]=item
+            left[sec]=left[sec]-1
+        end
+    end,db.actor)
+    if left.drug_coagulant==0 and left.medkit_scientic==0 then return bundle end
+end
+
+function has_medicine() return medicine_bundle()~=nil end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+local function talkers(npc,radius) -- COOP: items13 the living players (the host first), with npc only those near it
+    if coop_talk and coop_talk.players_near then return coop_talk.players_near(npc,radius) end
+    return {db.actor}
+end
+
+local function talk_npc(first,second) -- COOP: items13
+    if first and second then return dialogs.who_is_npc(first,second) end
+end
+
+local function medicine_bundle(npc) -- COOP: items13 medicine_all
+    if medicine_stage()~=1 or not can_talk_starokon() then return end
+    local left={drug_coagulant=5,medkit_scientic=2}
+    local bundle={}
+    for _,pl in ipairs(talkers(npc,5)) do
+        pl:iterate_inventory(function(_,item)
+            local sec=item:section()
+            if left[sec] and left[sec]>0 then
+                bundle[#bundle+1]={owner=pl,item=item}
+                left[sec]=left[sec]-1
+            end
+        end,pl)
+    end
+    if left.drug_coagulant==0 and left.medkit_scientic==0 then return bundle end
+end
+
+function has_medicine(first,second) return medicine_bundle(talk_npc(first,second))~=nil end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadSweep 'pf_skad_sweep.script: Starokon: medicine from all players near him (edit 68)' '-- COOP: items13 medicine_all' $o $n
+
+$o = @'
+    local bundle=medicine_bundle()
+    if not bundle then return end
+    xr_logic.pstor_store(db.actor,medicine,2)
+    for _,item in ipairs(bundle) do db.actor:transfer_item(item,npc) end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    local bundle=medicine_bundle(npc)
+    if not bundle then return end
+    xr_logic.pstor_store(db.actor,medicine,2)
+    for _,e in ipairs(bundle) do e.owner:transfer_item(e.item,npc) end -- COOP: items13 medicine_give
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadSweep 'pf_skad_sweep.script: Starokon: hand over from the owners (edit 68)' '-- COOP: items13 medicine_give' $o $n
+
+$o = @'
+local function armor_pair()
+    if not asking_for_armor() then return end
+    local actor,spares=db.actor,{}
+    local worn=actor:item_in_slot(6)
+    actor:iterate_inventory(function(_,item)
+        if is_kotov_armor(item:section()) and (not worn or worn:id()~=item:id()) then
+            spares[#spares+1]=item
+        end
+    end,actor)
+    if #spares<2 then return end
+    table.sort(spares,function(a,b)
+        if a:condition()==b:condition() then return a:id()<b:id() end
+        return a:condition()<b:condition()
+    end)
+    return spares[1],spares[2]
+end
+
+function has_armor() return armor_pair()~=nil end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+local function armor_pair(npc) -- COOP: items13 armor_all
+    if not asking_for_armor() then return end
+    local spares={}
+    for _,pl in ipairs(talkers(npc,4)) do
+        local worn=pl:item_in_slot(7) -- COOP: items13 (7 = the outfit slot; 6 is the bolt)
+        pl:iterate_inventory(function(_,item)
+            if is_kotov_armor(item:section()) and (not worn or worn:id()~=item:id()) then
+                spares[#spares+1]={owner=pl,item=item}
+            end
+        end,pl)
+    end
+    if #spares<2 then return end
+    table.sort(spares,function(a,b)
+        if a.item:condition()==b.item:condition() then return a.item:id()<b.item:id() end
+        return a.item:condition()<b.item:condition()
+    end)
+    return spares[1],spares[2]
+end
+
+function has_armor(first,second) return armor_pair(talk_npc(first,second))~=nil end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadSweep 'pf_skad_sweep.script: Kotov: two spare suits from all players near him, never the worn one (edit 68)' '-- COOP: items13 armor_all' $o $n
+
+$o = @'
+    local a,b=armor_pair()
+    if not b then return end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    local a,b=armor_pair(npc) -- COOP: items13 armor_give
+    if not b then return end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadSweep 'pf_skad_sweep.script: Kotov: hand over from the owners (edit 68)' '-- COOP: items13 armor_give' $o $n
+
+$o = @'
+    db.actor:transfer_item(a,npc)
+    db.actor:transfer_item(b,npc)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    a.owner:transfer_item(a.item,npc) -- COOP: items13 armor_move
+    b.owner:transfer_item(b.item,npc)
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadSweep 'pf_skad_sweep.script: Kotov: transfer from the owners (edit 68)' '-- COOP: items13 armor_move' $o $n
+
+$o = @'
+function can_ask_romka() return knows_romka() and romka_job() end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+function can_ask_romka() return knows_romka() and romka_job() end
+function coop_romka_story() return romka_job() or pf_skad_romka.return_topic()~=nil end -- COOP: talk23 romka_story
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadSweep 'pf_skad_sweep.script: Romka: a story NPC while his special line is open (edit 68)' '-- COOP: talk23 romka_story' $o $n
+
+$o = @'
+function topic(sec)
+    if sec==home then return pf_skad_tower.topic() end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+local function record_owner() -- COOP: items13 pda_owner: the living player who carries the PDA (the host first)
+    local o=coop_talk and coop_talk.carrier and coop_talk.carrier(item)
+    if o then return o end
+    if db.actor:object(item) then return db.actor end
+end
+
+function topic(sec) -- COOP: items13 pda_topic
+    if sec==home then return pf_skad_tower.topic() end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadFriend 'pf_skad_friend.script: PDA of the Flame: any player may carry it (topic) (edit 69)' '-- COOP: items13 pda_topic' $o $n
+
+$o = @'
+        if s.phase=="bring" and db.actor:object(item) then
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+        if s.phase=="bring" and record_owner() then -- COOP: items13 pda_line
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadFriend 'pf_skad_friend.script: PDA of the Flame: the line of the field man (edit 69)' '-- COOP: items13 pda_line' $o $n
+
+$o = @'
+    local pda=db.actor:object(item)
+    if not pda or not npc or npc:section()~=field then return end
+    -- If the window is closed here, resume with the PDA already handed over.
+    s.phase="read"
+    db.actor:transfer_item(pda,npc)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    local owner=record_owner() -- COOP: items13 pda_give
+    local pda=owner and owner:object(item)
+    if not pda or not npc or npc:section()~=field then return end
+    -- If the window is closed here, resume with the PDA already handed over.
+    s.phase="read"
+    owner:transfer_item(pda,npc)
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadFriend 'pf_skad_friend.script: PDA of the Flame: hand over from the owner (edit 69)' '-- COOP: items13 pda_give' $o $n
+
+$o = @'
+    if actor:object(item) then s.phase="bring";return end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    if record_owner() then s.phase="bring";return end -- COOP: items13 pda_any
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadFriend 'pf_skad_friend.script: PDA of the Flame: the stage sees the pickup of any player (edit 69)' '-- COOP: items13 pda_any' $o $n
+
+$o = @'
+function topic()
+    local s=state()
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+local function pkm_owner() -- COOP: items13 pkm_owner: the living player who carries the PKM (the host first)
+    local o=coop_talk and coop_talk.carrier and coop_talk.carrier(item)
+    if o then return o end
+    if db.actor:object(item) then return db.actor end
+end
+
+function topic() -- COOP: items13 pkm_topic
+    local s=state()
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadTower 'pf_skad_tower.script: PKM of Zulus: any player may carry it (topic) (edit 70)' '-- COOP: items13 pkm_topic' $o $n
+
+$o = @'
+        if s.phase=="deliver" and db.actor:object(item) then return "pf_skad_tower_delivery" end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+        if s.phase=="deliver" and pkm_owner() then return "pf_skad_tower_delivery" end -- COOP: items13 pkm_line
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadTower 'pf_skad_tower.script: PKM of Zulus: the delivery line (edit 70)' '-- COOP: items13 pkm_line' $o $n
+
+$o = @'
+    local found=a:object(item)
+    if found then
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    local owner=pkm_owner() -- COOP: items13 pkm_any
+    local found=owner and owner:object(item)
+    if found then
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadTower 'pf_skad_tower.script: PKM of Zulus: the stage sees the pickup of any player (edit 70)' '-- COOP: items13 pkm_any' $o $n
+
+$o = @'
+    local pkm=db.actor:object(item)
+    local o=dialogs.who_is_npc(first,second)
+    if not pkm or not o or o:section()~=home then return end
+    s.phase="ammo"
+    db.actor:transfer_item(pkm,o)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    local owner=pkm_owner() -- COOP: items13 pkm_give
+    local pkm=owner and owner:object(item)
+    local o=dialogs.who_is_npc(first,second)
+    if not pkm or not o or o:section()~=home then return end
+    s.phase="ammo"
+    owner:transfer_item(pkm,o)
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadTower 'pf_skad_tower.script: PKM of Zulus: hand over from the owner (edit 70)' '-- COOP: items13 pkm_give' $o $n
+
+$o = @'
+    if s and s.phase=="ammo" then s.phase,s.ammo,s.paid="pay",sec,0 end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    if s and s.phase=="ammo" then
+        s.phase,s.ammo,s.paid="pay",sec,0
+        s.payto=coop_talk and coop_talk.story_actor and coop_talk.story_actor() or nil -- COOP: talk24 tower_payto
+    end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadTower 'pf_skad_tower.script: Zulus ammo: remember who chose it (edit 70)' '-- COOP: talk24 tower_payto' $o $n
+
+$o = @'
+    local a=db.actor
+    local sim=alife(); if not sim then return end -- COOP: skad2 tower_reward
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    local a=coop_talk and coop_talk.payee and coop_talk.payee(s.payto) or db.actor -- COOP: talk24 tower_to
+    local sim=alife(); if not sim then return end -- COOP: skad2 tower_reward
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadTower 'pf_skad_tower.script: Zulus ammo: to the one who chose it (edit 70)' '-- COOP: talk24 tower_to' $o $n
+
+$o = @'
+    news_manager.relocate_item(a,"in",s.ammo,300)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    if a:id()~=db.actor:id() then coop_talk.news_item(a:id(),s.ammo,300) -- COOP: talk24 tower_news
+    else news_manager.relocate_item(a,"in",s.ammo,300) end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadTower 'pf_skad_tower.script: Zulus ammo: the message to the one who got it (edit 70)' '-- COOP: talk24 tower_news' $o $n
+
+$o = @'
+    s.phase,s.ammo,s.total,s.paid="chosen",ammo,count,0
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    s.phase,s.ammo,s.total,s.paid="chosen",ammo,count,0
+    s.payto=coop_talk and coop_talk.story_actor and coop_talk.story_actor() or nil -- COOP: talk24 walk_payto
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadWalk 'pf_skad_walk.script: Walk ammo: remember who chose it (edit 71)' '-- COOP: talk24 walk_payto' $o $n
+
+$o = @'
+    local a=db.actor
+    local sim=alife(); if not sim then return end -- COOP: skad2 walk_pay
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    local a=coop_talk and coop_talk.payee and coop_talk.payee(s.payto) or db.actor -- COOP: talk24 walk_to
+    local sim=alife(); if not sim then return end -- COOP: skad2 walk_pay
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadWalk 'pf_skad_walk.script: Walk ammo: to the one who chose it (edit 71)' '-- COOP: talk24 walk_to' $o $n
+
+$o = @'
+    news_manager.relocate_item(a,"in",s.ammo,s.total)
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    if a:id()~=db.actor:id() then coop_talk.news_item(a:id(),s.ammo,s.total) -- COOP: talk24 walk_news
+    else news_manager.relocate_item(a,"in",s.ammo,s.total) end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadWalk 'pf_skad_walk.script: Walk ammo: the message to the one who got it (edit 71)' '-- COOP: talk24 walk_news' $o $n
+
+$o = @'
+    local valid=s.phase=="player" and h.who==db.actor:id()
+    h.who,h.bone_index,h.deadly_hit=nil,nil,false
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    local pls=coop_actor and coop_actor.players and coop_actor.players() -- COOP: talk25 brother_hit (the shot of any player counts)
+    local valid=s.phase=="player" and (h.who==db.actor:id() or (pls~=nil and pls[h.who]~=nil))
+    h.who,h.bone_index,h.deadly_hit=nil,nil,false
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadPast 'pf_skad_past.script: the brother of Kurenkov counts the shot of any player (edit 72)' '-- COOP: talk25 brother_hit' $o $n
+
+# ---- Edits 73-79 (skad9): the findings of the co-op test of the Skadovsk story (2026-12-29) ----
+# 73: a journey in the window: an emission that stopped the journey really starts (as in solo)
+$o = @'
+		if (result.minutes or 0) > 0 then
+			if surge_manager and surge_manager.get_surge_manager then
+				surge_manager.get_surge_manager().time_forwarded = true
+			end
+			if psi_storm_manager and psi_storm_manager.get_psi_storm_manager then
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+		if (result.minutes or 0) > 0 then
+			-- COOP: skad9 surge_jump -- as in solo, a journey does not tell the surge manager that time was skipped (that postponed a due surge by 3 hours after the travel had already stopped for it)
+			if psi_storm_manager and psi_storm_manager.get_psi_storm_manager then
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $filesBeacons 'lz_nm_beacons.script: journey window: the emission is not postponed (edit 73)' 'COOP: skad9 surge_jump' $o $n
+
+# 74: no emission during the operation at PMK-169
+$o = @'
+		if(xr_logic.pick_section_from_condlist(get_story_object("actor"), nil, self.condlist) ~= "true") then
+			return
+		end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+		if(xr_logic.pick_section_from_condlist(get_story_object("actor"), nil, self.condlist) ~= "true") then
+			return
+		end
+		-- COOP: skad9 surge_pmk -- no emission while the Skadovsk operation at PMK-169 runs
+		if coop_skad and coop_skad.surge_blocked and coop_skad.surge_blocked() then
+			return
+		end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $files47 'surge_manager.script: no emission during the PMK-169 operation (edit 74)' 'COOP: skad9 surge_pmk' ($o + "`n") ($n + "`n")
+
+$skad9Dir = Join-Path $GameDir 'ixr_addons\~pf-skad\scripts'
+$skad9Wh = @((Join-Path $skad9Dir 'pf_skad_warehouse.script'))
+# 75: after the warehouse cutscene the partner stands 1 m behind the leader (his head was inside the camera)
+$o = @'
+coop_net.skad_tp_all(vector():set(origin), axis) end -- COOP: skad3 wh_tp
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+local d = vector():set(axis.x - origin.x, 0, axis.z - origin.z); d:normalize(); coop_net.skad_tp_all(vector():set(origin.x - d.x, origin.y, origin.z - d.z), axis) end -- COOP: skad3 wh_tp (skad9 wh_back: the partner 1 m behind the leader)
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skad9Wh 'pf_skad_warehouse.script: partner 1 m back after the cutscene (edit 75)' 'skad9 wh_back' $o $n
+
+# 76: the order lines of Skull and of the guard at the post go to the partners
+$n = @'
+
+-- COOP: skad9 wh_lines -- the order lines (Skull, the guard at the post, the reports) are drawn by update_speech on the host only; the partners get the same subtitle
+local coop_sent
+local coop_update_speech = update_speech
+function update_speech(scene, now)
+    coop_update_speech(scene, now)
+    if alife() == nil or not (coop_net and coop_net.skad_wh) then return end
+    local line = scene and scene.order_line
+    local key = (line and shown == line.key) and line.key or nil
+    if key ~= coop_sent then
+        coop_sent = key
+        if key then coop_net.skad_wh("sub", game.translate_string(line.speaker or "pf_skad_skull_name") .. ";" .. key)
+        else coop_net.skad_wh("subhide", "") end
+    end
+end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-Append $skad9Wh[0] 'pf_skad_warehouse.script: order lines for every player (edit 76)' 'COOP: skad9 wh_lines' ($n + "`n")
+
+# 77: the triangulation: a partner can search, place a pelengator and everyone hears the thoughts
+$n = @'
+
+-- COOP: skad9 finders -- a partner can place a pelengator and search the building; the thoughts are heard by everyone with the nick of the one who speaks (coop_skad.script)
+function coop_sites() return sites end
+
+local coop_tell = tell
+tell = function(name, key, icon)
+    if type(key) ~= "number" or not (coop_skad and coop_skad.news) then return coop_tell(name, key, icon) end
+    local s = pf_skad_orders.state()
+    xr_sound.set_sound_play(db.actor:id(), "pda_tips")
+    coop_skad.news((s and s.coop_by) or coop_skad.my_nick(), "pf_skad_tri_" .. key, icon, 6200)
+end
+
+local coop_place_orig = place
+place = function(s, now)
+    local before = s.count
+    coop_place_orig(s, now)
+    if s.count ~= before and coop_skad then s.coop_by = coop_skad.my_nick() end
+end
+
+local coop_install = install
+function install(item)
+    if alife() == nil then -- a partner: the host places it
+        if coop_skad and coop_skad.client_install then coop_skad.client_install(item) end
+        return false
+    end
+    return coop_install(item)
+end
+
+-- host: the request of a partner (the same checks as near() + place(), for his position and his item)
+function coop_place(actor_id, item_id)
+    local s = pf_skad_orders.state()
+    if not s or s.tri ~= "place" or level.name() ~= "pripyat_full" or s.thought then return end
+    local pl = level.object_by_id(actor_id)
+    local it = level.object_by_id(item_id)
+    if not pl or not pl:alive() or not it or it:section() ~= device_section then return end
+    local server = alife():object(item_id, true)
+    if not server or server.parent_id ~= actor_id then return end
+    local a = pl:position()
+    local i, best = nil, 100
+    for n, p in ipairs(sites) do
+        if not s.placed[n] then
+            local d = (p.x - a.x) ^ 2 + (p.y - a.y) ^ 2 + (p.z - a.z) ^ 2
+            if d <= best then i, best = n, d end
+        end
+    end
+    if not i then return end
+    local dir = pl:direction()
+    local len = math.sqrt(dir.x * dir.x + dir.z * dir.z)
+    local x, z = 1, 0
+    if len > 0.001 then x, z = dir.x / len, dir.z / len end
+    local pos = vector():set(a.x + x * 1.5, a.y, a.z + z * 1.5)
+    local ground = ray_pick()
+    ground:set_flags(3)
+    ground:set_range(6)
+    ground:set_ignore_object(pl)
+    ground:set_position(vector():set(pos.x, a.y + 2, pos.z))
+    ground:set_direction(vector():set(0, -1, 0))
+    if not ground:query() then return end
+    pos.y = a.y + 2 - ground:get_distance() - 0.02
+    local world = alife():create("pf_skad_finder_world", pos, sites[i].vertex, sites[i].graph)
+    if not world then return end
+    world.angle = vector():set(0, math.atan2(dir.x, dir.z), 0)
+    s.placed[i] = world.id
+    s.count = s.count + 1
+    s.thought = 1100
+    s.coop_by = tostring(pl:name())
+    if s.count == #sites then s.tri = "wait" s.remaining = 10000 end
+    alife():release(server, true)
+    if rt then rt.ready = time_global() + 3500 end
+    remove_hint()
+end
+
+local coop_check = check_search
+check_search = function(scene, a)
+    if not (coop_skad and coop_skad.searchers) then return coop_check(scene, a) end
+    if not scene or not scene.deployed or scene.phase ~= "search" then return end
+    local i = scene.search_step or 1
+    if scene.sentry_active or scene.codes_taken or scene.guide_key ~= i then return end
+    local p = search_sites[i]
+    for _, pl in ipairs(coop_skad.searchers()) do -- the host first
+        if not pl.o:is_talking() then
+            local pos = pl.o:position()
+            if (pos.x - p.x) ^ 2 + (pos.y - p.y) ^ 2 + (pos.z - p.z) ^ 2 <= 25 then
+                if i == #search_sites then scene.sentry_active = true return end
+                scene.search_step = i + 1
+                xr_sound.set_sound_play(a:id(), "pda_tips")
+                coop_skad.news(pl.nick, "pf_skad_kit_thought_" .. i, "pf_actor_thought_icon", 5200)
+                return
+            end
+        end
+    end
+end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-Append (Join-Path $skad9Dir 'pf_skad_finders.script') 'pf_skad_finders.script: pelengators and search thoughts for every player (edit 77)' 'COOP: skad9 finders' ($n + "`n")
+
+# 78: Kotov gives the mission gear only when the partners next to the leader are undressed too
+$n = @'
+
+-- COOP: skad9 kit_clear -- everyone who stands with the leader must be undressed before the gear is issued to all of them (coop_skad.script)
+local coop_topic = topic
+function topic()
+    local r = coop_topic()
+    if r == "pf_skad_kit_ready" and coop_skad and coop_skad.others_dressed and coop_skad.others_dressed() then return "pf_skad_kit_full" end
+    return r
+end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-Append (Join-Path $skad9Dir 'pf_skad_kit.script') 'pf_skad_kit.script: the partners are undressed too (edit 78)' 'COOP: skad9 kit_clear' ($n + "`n")
+
+# 79: Boroda and Noah: a partner has the prices and lists of the counter and the window opens on his machine
+$n = @'
+
+-- COOP: skad9 trade_client -- the copy of the counter NPC on a partner gets the same trade tables; the dialog line that opens the window runs on the host and is passed on
+function coop_client_policy(npc)
+    local section = npc and npc:section()
+    if not section or not counters[section] then return false end
+    build_policy()
+    npc:buy_condition(policy, section .. "_buy")
+    npc:sell_condition(policy, section .. "_sell")
+    return true
+end
+
+local coop_open_trade = open_trade
+function open_trade(first, second)
+    local npc = first
+    if not npc or not counters[npc:section()] then npc = second end
+    if npc and counters[npc:section()] and coop_talk and coop_talk.coop_open_remote and coop_talk.coop_open_remote(npc) then return end
+    return coop_open_trade(first, second)
+end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-Append (Join-Path $skad9Dir 'pf_skad_trade.script') 'pf_skad_trade.script: trade of a partner with Boroda and Noah (edit 79)' 'COOP: skad9 trade_client' ($n + "`n")
+
+# ---- Edits 80-85 (skad9 audit): story places that looked at the host only ----
+# 80: the guard at the door of the warehouse: the Colt of ANY player takes him down (the partners get a Colt too)
+$o = @'
+    if not who or who:id()~=db.actor:id() or not o:alive() then return end
+    local gun=db.actor:active_item()
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    local pls=coop_actor and coop_actor.players and coop_actor.players() -- COOP: skad9 sentry_any
+    if not who or (who:id()~=db.actor:id() and not (pls and pls[who:id()])) or not o:alive() then return end
+    local gun=who:active_item()
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti @((Join-Path $skad9Dir 'pf_skad_base.script')) 'pf_skad_base.script: the door guard: a hit of any player counts (edit 80)' 'COOP: skad9 sentry_any' $o $n
+
+# 81, 82: the march: any player near the NPC starts it and lets it go on
+$o = @'
+    elseif db.actor:position():distance_to_sqr(p.pos)<=12^2 then
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    elseif db.actor:position():distance_to_sqr(p.pos)<=12^2 or (coop_skad and coop_skad.near and coop_skad.near(p.pos,12^2)) then -- COOP: skad9 march_wait
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti @((Join-Path $skad9Dir 'pf_skad_march.script')) 'pf_skad_march.script: the pause ends for any player (edit 81)' 'COOP: skad9 march_wait' $o $n
+
+$o = @'
+        if o:position():distance_to_sqr(db.actor:position())>18^2 then return end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+        if o:position():distance_to_sqr(db.actor:position())>18^2 and not (coop_skad and coop_skad.near and coop_skad.near(o:position(),18^2)) then return end -- COOP: skad9 march_start
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti @((Join-Path $skad9Dir 'pf_skad_march.script')) 'pf_skad_march.script: any player starts it (edit 82)' 'COOP: skad9 march_start' $o $n
+
+# 83, 84: the rescue: the room and the wounded are found by any player
+$o = @'
+    if db.actor:position():distance_to_sqr(floor.pos)>25^2 then return end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    if db.actor:position():distance_to_sqr(floor.pos)>25^2 and not (coop_skad and coop_skad.near and coop_skad.near(floor.pos,25^2)) then return end -- COOP: skad9 rescue_room
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti @((Join-Path $skad9Dir 'pf_skad_rescue.script')) 'pf_skad_rescue.script: the room is prepared for any player (edit 83)' 'COOP: skad9 rescue_room' $o $n
+
+$o = @'
+            or a:distance_to_sqr(posts.floor.pos)<3^2) then
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+            or a:distance_to_sqr(posts.floor.pos)<3^2 or (coop_skad and coop_skad.near and (coop_skad.near(p,3^2) or coop_skad.near(posts.floor.pos,3^2)))) then -- COOP: skad9 rescue_find
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti @((Join-Path $skad9Dir 'pf_skad_rescue.script')) 'pf_skad_rescue.script: any player finds (edit 84)' 'COOP: skad9 rescue_find' $o $n
+
+# 85: the assault goes on while ANY player is at the base
+$o = @'
+    local active=db.actor:position():distance_to_sqr(line[3].pos)<170^2
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+    local active=db.actor:position():distance_to_sqr(line[3].pos)<170^2 or (coop_skad and coop_skad.near and coop_skad.near(line[3].pos,170^2)) -- COOP: skad9 front_active
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti @((Join-Path $skad9Dir 'pf_skad_front.script')) 'pf_skad_front.script: the assault is active for any player (edit 85)' 'COOP: skad9 front_active' $o $n
+
+# 86: the door of the guard room (edit 60 put coop_toggle_door above the local function it calls: nil global on the host)
+$o = @'
+function coop_toggle_door(o)
+    local s=current()
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+local prepare -- COOP: skad10 room_fwd
+function coop_toggle_door(o)
+    local s=current()
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadRoom 'pf_skad_room.script: a client can use the guard room door (edit 86)' 'COOP: skad10 room_fwd' $o $n
+$o = @'
+local function prepare(b,s)
+    if b.physics then return true end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+function prepare(b,s) -- COOP: skad10 room_def
+    if b.physics then return true end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadRoom 'pf_skad_room.script: the door setup is visible to the client request (edit 86)' 'COOP: skad10 room_def' $o $n
+$o = @'
+                local ph=self.object:get_physics_object()
+                if ph then ph:stop_anim(); ph:anim_time_set(st.open and opened or 0) end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+                local ph=self.object:get_physics_object()
+                if ph then -- COOP: skad10 room_anim (the door slides as on the host)
+                    local target,now=st.open and opened or 0,time_global()
+                    st.t=st.t or target
+                    local dt=math.max(0,math.min(66,now-(st.last or now)))*0.002
+                    st.last=now
+                    st.t=target>st.t and math.min(target,st.t+dt) or math.max(target,st.t-dt)
+                    ph:stop_anim(); ph:anim_time_set(st.t)
+                end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti $skadRoom 'pf_skad_room.script: the client sees the door slide (edit 86)' 'COOP: skad10 room_anim' $o $n
+
+# 87: the achievement "Shield of Duty" for every player
+$o = @'
+        tr("pf_skad_duty_shield_descr"),"pf_skad_duty_shield_news",0,10000)
+end
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+        tr("pf_skad_duty_shield_descr"),"pf_skad_duty_shield_news",0,10000)
+    if coop_skad and coop_skad.shield_awarded then coop_skad.shield_awarded() end -- COOP: skad10 shield_all
+end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti @((Join-Path $skad9Dir 'pf_skad_orders.script')) 'pf_skad_orders.script: the achievement is shown to every player (edit 87)' 'COOP: skad10 shield_all' $o $n
+
+# 88: a save with many corpses: they spawn before the player, the corpse cleaner asked db.actor for its position
+$o = @'
+	local actor = db.actor
+	local actor_pos = actor:position()
+'@
+$o = $o.Replace("`r`n", "`n")
+$n = @'
+	local actor = db.actor
+	if actor == nil then return nil end -- COOP: corpse1 (in co-op the saved corpses spawn before the player)
+	local actor_pos = actor:position()
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-LiteralMulti @((Join-Path $GameDir 'gamedata\scripts\release_body_manager.script')) 'release_body_manager.script: loading a save with many corpses (edit 88)' 'COOP: corpse1' $o $n
+
+# 89: a loaded save in co-op gives the items new numbers: the story of Skadovsk did not find what it had issued and left it to the host
+$n = @'
+
+-- COOP: skad11 receipts -- a loaded save in co-op makes every item of a player anew under a new number, while the story keeps
+-- the numbers of what it has issued: it did not find the exosuit, the machine gun and the medkits and took them for returned.
+-- A lost number is replaced with the item of the same quest section. Nothing is exchanged until the loaded items are back.
+local coop_who, coop_since, coop_next, coop_junk = nil, 0, 0, {}
+local function coop_settled()
+    local a = db.actor
+    if not a then return false end
+    if a:id() ~= coop_who then coop_who, coop_since = a:id(), time_global() end
+    return time_global() - coop_since >= 15000
+end
+
+local function coop_rebind()
+    local k, a = kit(), db.actor
+    if not k or not a then return end
+    local function fix(t, key, section)
+        local id = t and t[key]
+        if not id or owned(id, section) then return end
+        local it = a:object(section)
+        if it and owned(it:id(), section) then t[key] = it:id() end
+    end
+    local f = k.scene and k.scene.front
+    fix(k.ids, 1, gear[1])
+    fix(k.ids, 3, gear[3])
+    fix(f, "radio", "pf_skad_duty_radio")
+    fix(f and f.gear, "suit", suit)
+    fix(f and f.gear, "pkm", pkm)
+end
+
+local coop_recover_meds = recover_meds
+recover_meds = function(a, g)
+    if g.med_ids then
+        local ids, used = {}, {}
+        for _, id in ipairs(g.med_ids) do
+            if not used[id] and owned(id, "medkit_army") then ids[#ids + 1] = id used[id] = true end
+        end
+        local lost = #g.med_ids - #ids
+        if lost > 0 then
+            a:iterate_inventory(function(_, it)
+                local id = it:id()
+                if lost > 0 and not used[id] and it:section() == "medkit_army" and owned(id, "medkit_army") then
+                    ids[#ids + 1] = id used[id] = true lost = lost - 1
+                end
+            end, a)
+        end
+        g.med_ids = ids
+    end
+    return coop_recover_meds(a, g)
+end
+
+local coop_hand_back = hand_back
+hand_back = function(f)
+    if not f.cleared and not coop_settled() then return false end
+    coop_rebind()
+    return coop_hand_back(f)
+end
+
+local coop_arm = arm
+function arm(k)
+    if not coop_settled() then return false end
+    coop_rebind()
+    return coop_arm(k)
+end
+
+local coop_camp_reward = camp_reward
+function camp_reward()
+    if not coop_settled() then return end
+    coop_rebind()
+    return coop_camp_reward()
+end
+
+local coop_update = update
+function update(k, now, runtime)
+    if coop_settled() and now >= coop_next then
+        coop_next = now + 1000
+        coop_rebind()
+        -- a save made after the story took the lost items for returned: they are still here and cannot be dropped
+        local f = k.scene and k.scene.front
+        if f and f.cleared then
+            for _, sec in ipairs({ suit, pkm, "ammo_skad_zulus_pkm" }) do
+                local it = db.actor:object(sec)
+                if it then return_item(it:id(), sec, coop_junk, sec) end
+            end
+        end
+    end
+    return coop_update(k, now, runtime)
+end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-Append (Join-Path $skad9Dir 'pf_skad_kit.script') 'pf_skad_kit.script: the gear is taken back after a loaded save too (edit 89)' 'COOP: skad11 receipts' ($n + "`n")
+
+# 90: a loaded save in co-op: the people of Skadovsk spawn before the player and ask for poses which the script declares only from his update
+$n = @'
+
+-- COOP: skad11 poses -- the poses are declared from the update of the player; in co-op the people of Skadovsk spawn before him
+-- (coop_saves.script asks for them with the first unknown pose).
+function coop_register()
+    if not runtime then reset() end
+    return register_poses()
+end
+'@
+$n = $n.Replace("`r`n", "`n")
+Plan-Append (Join-Path $skad9Dir 'pf_skadovsk.script') 'pf_skadovsk.script: the poses are declared early after a loaded save (edit 90)' 'COOP: skad11 poses' ($n + "`n")
 
 $alifeSrc  = Join-Path $GameDir 'gamedata\spawns\all.spawn'
 $alifeDst  = Join-Path $GameDir 'gamedata\levels\pripyat_full\alife.spawn'

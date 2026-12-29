@@ -3,6 +3,7 @@
 #include "stalker_movement_manager_smart_cover.h"
 #include "Inventory.h"
 #include "Weapon.h"
+#include "Level.h" // COOP: npcweap2 -- IsGameTypeSingle
 #include "ai/stalker/ai_stalker.h"
 
 #include "CharacterPhysicsSupport.h"
@@ -218,12 +219,16 @@ void aistalker_state_net::FillState(CAI_Stalker* stalker)
 		{
 			u_active_slot = stalker->inventory().ActiveItem()->CurrSlot();
 			u_active_id = weapon->ID();
-			u_active_stripped = weapon->strapped_mode();
+			u_active_stripped = IsGameTypeSingle() ? weapon->strapped_mode() : (stalker->coop_strapped_now() && weapon->can_be_strapped()); // COOP: npcweap2 -- the flag of the weapon is stale when the host does not draw this NPC
 		}
 		else
 		{
 			u_active_slot = NO_ACTIVE_SLOT;
 		}
+	}
+	else
+	{
+		u_active_slot = NO_ACTIVE_SLOT; // COOP: npcweap1 -- the NPC put the weapon away (wounded, sitting): the client kept the old one in its hands
 	}
  	
 //	motions_data.Initialize(motions_server);

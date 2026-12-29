@@ -41,7 +41,7 @@ void CUIAchievements::init_from_xml(CUIXml& xml)
 }
 void CUIAchievements::Update()
 {
-	if (!IsGameTypeSingle())
+	if (!IsGameTypeSingleCompatible()) // COOP: achiev1 -- in co-op the statistics never showed an achievement
 		return;
 
 	if(ParentHasMe() && !m_repeat)

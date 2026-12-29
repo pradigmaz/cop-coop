@@ -67,6 +67,7 @@ $rel = @(
     'gamedata\scripts\coop_pmenu.script', # COOP: pmenu1 -- radial menu on another player (F): give money, help, gear
     'gamedata\scripts\coop_swap.script', # COOP: swap1 -- exchange of backpack items between two players (radial menu: give gear)
     'gamedata\scripts\coop_task.script', # COOP: tasks1 -- the tasks of the host are common for all players (with the map marks)
+    'gamedata\scripts\coop_skad.script', # COOP: skad9 -- the Skadovsk story for every player (pelengators, gear, health floor, models)
     'gamedata\configs\mod_script_zz_coop_stats.ltx',
     'gamedata\configs\ui\coop_options.xml',
     'gamedata\configs\mod_system_coop_fonts.ltx',

@@ -625,6 +625,23 @@ void CCustomDevice::UpdateVisibility()
 
 	if (parent_hud_item != nullptr && HudItemData() != nullptr)
 	{
+		// COOP: detcombo1 -- in co-op the server switches a client's weapon and knows nothing about the detector,
+		// so a two-handed weapon could stay in hands together with it. Same slots as CheckCompatibilityInt.
+		if (!IsGameTypeSingle() && parent_hud_item->cast_weapon())
+		{
+			const u32 coop_slot = parent_hud_item->item().BaseSlot();
+			if (coop_slot != INV_SLOT_2 && coop_slot != KNIFE_SLOT && coop_slot != BOLT_SLOT)
+			{
+				// while it is being taken out it cannot be put away: wait for the next frames
+				if (GetState() != eHidden && GetState() != eHiding && GetState() != eShowing)
+				{
+					HideDetector(true, true);
+				}
+				m_bNeedActivation = false;
+				return;
+			}
+		}
+
 		bool bClimborTalking = ((Actor()->GetMovementState(eReal) & mcClimb) != 0 || Actor()->IsTalking());
 		if (bClimborTalking)
 		{

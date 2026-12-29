@@ -48,6 +48,8 @@ static LPCSTR game_application_session()
 #include "map_spot.h"
 #include "map_location.h"
 #include "GametaskManager.h" // COOP: marks1
+#include "GameTask.h" // COOP: tpq1
+#include "game_graph.h" // COOP: tpq1
 #include "physics_world_scripted.h"
 #include "alife_simulator.h"
 #include "alife_time_manager.h"
@@ -523,6 +525,14 @@ void coop_tph_cmd()
 	if (ai().script_engine().functor("coop_net.tph", tph_fn)) tph_fn();
 	else Msg("! [coop] tph: coop_net.tph is not available");
 }
+// COOP: tp2 -- the console commands tpc / tpq / tpqd (development), see coop_net.tp_cmd
+void coop_tp_cmd(LPCSTR which)
+{
+	if (!g_pGameLevel) return;
+	luabind::functor<void> tp_fn;
+	if (ai().script_engine().functor("coop_net.tp_cmd", tp_fn)) tp_fn(which);
+	else Msg("! [coop] %s: coop_net.tp_cmd is not available", which);
+}
 // COOP: worldinfo1 -- the shared story: the set of info portions of the world (host only), saved with the world by coop_saves.script. Implemented in game_sv_freemp.cpp.
 extern LPCSTR coop_world_infos_text();
 extern void coop_world_infos_put(LPCSTR text);
@@ -637,7 +647,8 @@ extern void coop_talk_rq_add(LPCSTR raw_text, LPCSTR id, int number, LPCSTR icon
 extern void coop_talk_rq_done();
 extern void coop_talk_set_busy(u16 npc_id, bool on);
 extern bool coop_talk_npc_busy(u16 npc_id);
-extern int coop_rtalk_begin(u16 npc_id, u16 pl_id);
+extern int coop_rtalk_begin(u16 npc_id, u16 pl_id, u16 logic_id);
+extern bool coop_talk_watch_begin_host(u16 npc_id); // COOP: talk20
 extern bool coop_rtalk_pick(u16 pl_id, LPCSTR id);
 extern LPCSTR coop_rtalk_poll(u16 pl_id);
 extern void coop_rtalk_end(u16 pl_id);
@@ -670,7 +681,9 @@ static bool coop_talk_remote_lua(int npc_id) { return coop_talk_remote_begin(coo
 static void coop_talk_rq_add_lua(LPCSTR raw_text, LPCSTR id, int number, LPCSTR icon, bool icon_ltx, bool finalizer) { coop_talk_rq_add(raw_text, id, number, icon, icon_ltx, finalizer); }
 static void coop_talk_set_busy_lua(int npc_id, bool on) { coop_talk_set_busy(coop_u16(npc_id), on); }
 static bool coop_talk_npc_busy_lua(int npc_id) { return coop_talk_npc_busy(coop_u16(npc_id)); }
-static int coop_rtalk_begin_lua(int npc_id, int pl_id) { return coop_rtalk_begin(coop_u16(npc_id), coop_u16(pl_id)); }
+static int coop_rtalk_begin_lua(int npc_id, int pl_id) { return coop_rtalk_begin(coop_u16(npc_id), coop_u16(pl_id), u16(-1)); }
+static int coop_rtalk_begin_as_lua(int npc_id, int pl_id, int logic_id) { return coop_rtalk_begin(coop_u16(npc_id), coop_u16(pl_id), coop_u16(logic_id)); } // COOP: talk20
+static bool coop_talk_watch_host_lua(int npc_id) { return coop_talk_watch_begin_host(coop_u16(npc_id)); }
 static bool coop_rtalk_pick_lua(int pl_id, LPCSTR id) { return coop_rtalk_pick(coop_u16(pl_id), id); }
 static LPCSTR coop_rtalk_poll_lua(int pl_id) { return coop_rtalk_poll(coop_u16(pl_id)); }
 static void coop_rtalk_end_lua(int pl_id) { coop_rtalk_end(coop_u16(pl_id)); }
@@ -905,6 +918,115 @@ static CActor* coop_down_actor(int actor_id)
 		return nullptr;
 	CObject* obj = Level().Objects.net_Find(static_cast<u16>(actor_id));
 	return (obj && !obj->getDestroy()) ? smart_cast<CActor*>(obj) : nullptr;
+}
+
+// COOP: floor1 -- health floor of one actor (0 = off), see CEntityCondition::UpdateCondition
+static void coop_set_health_floor(int actor_id, float floor)
+{
+	CActor* actor = coop_down_actor(actor_id);
+	if (actor)
+		actor->m_coop_health_floor = floor > 0.f ? floor : 0.f;
+}
+
+// COOP: tpq1 -- the quest selected in the PDA of THIS machine
+extern shared_str g_coop_pda_task; // COOP: tpq2 (GametaskManager.cpp)
+static LPCSTR coop_active_task_id_lua()
+{
+	if (!g_pGameLevel) return "";
+	if (g_coop_pda_task.size()) // COOP: tpq2 -- the quest clicked in the PDA comes first
+	{
+		CGameTask* picked = Level().GameTaskManager()->HasGameTask(g_coop_pda_task, true);
+		if (picked) return picked->m_ID.c_str();
+	}
+	CGameTask* task = Level().GameTaskManager()->ActiveTask(eTaskTypeStoryline);
+	if (!task) task = Level().GameTaskManager()->ActiveTask(eTaskTypeAdditional);
+	return task ? task->m_ID.c_str() : "";
+}
+
+// COOP: tpq1 -- where the mark of a task points: "level;x;y;z" ("" = no mark). y is 0 for a mark that has only map coordinates.
+static LPCSTR coop_task_target_lua(LPCSTR task_id)
+{
+	static string256 res;
+	res[0] = 0;
+	if (!g_pGameLevel || !task_id || !task_id[0]) return res;
+	CGameTask* task = Level().GameTaskManager()->HasGameTask(shared_str(task_id), true);
+	if (!task) return res;
+	CMapLocation* ml = task->LinkedMapLocation();
+	if (!ml) return res;
+	Fvector pos;
+	shared_str lvl;
+	bool found = false;
+	if (!ml->IsUserDefined())
+	{
+		if (ai().get_alife() && ai().get_game_graph()) // the host knows every object
+		{
+			CSE_ALifeDynamicObject* se = ai().alife().objects().object(ml->ObjectID(), true);
+			if (se)
+			{
+				pos = se->draw_level_position();
+				lvl = ai().game_graph().header().level(ai().game_graph().vertex(se->m_tGraphID)->level_id()).name();
+				found = true;
+			}
+		}
+		CObject* obj = Level().Objects.net_Find(ml->ObjectID());
+		if (obj) // online: the exact position
+		{
+			pos = obj->Position();
+			lvl = Level().name();
+			found = true;
+		}
+	}
+	if (!found)
+	{
+		const Fvector2 p = ml->GetPosition();
+		if (fis_zero(p.x) && fis_zero(p.y)) return res;
+		pos.set(p.x, 0.f, p.y);
+		lvl = ml->GetLevelName().size() ? ml->GetLevelName() : Level().name();
+	}
+	xr_sprintf(res, "%s;%.3f;%.3f;%.3f", lvl.c_str(), pos.x, pos.y, pos.z);
+	return res;
+}
+
+// COOP: tpq1 -- a place to stand: the level graph point near (dist = 0) or dist meters away from a target. "x;y;z" or "". Needs the level graph (the host).
+static LPCSTR coop_ground_point_lua(float x, float y, float z, float dist)
+{
+	static string256 res;
+	res[0] = 0;
+	if (!g_pGameLevel || !ai().get_level_graph()) return res;
+	const ILevelGraph& graph = ai().level_graph();
+	const u32 count = graph.header().vertex_count();
+	const bool has_y = !fis_zero(y);
+	u32 best = u32(-1);
+	float best_score = flt_max;
+	for (u32 i = 0; i < count; ++i)
+	{
+		const Fvector p = graph.vertex_position(i);
+		const float dx = p.x - x, dz = p.z - z;
+		float score = _abs(_sqrt(dx * dx + dz * dz) - dist);
+		if (has_y) score += _abs(p.y - y) * (dist > 0.f ? 0.3f : 1.f);
+		if (score >= best_score) continue;
+		if (dist > 0.f) // flat open ground: all four neighbours, almost no height step, no roof
+		{
+			const ILevelGraph::CVertex* v = graph.vertex(i);
+			for (int j = 0; j < 4; ++j)
+			{
+				const u32 n = v->link(j);
+				if (!graph.valid_vertex_id(n)) { score += 2.f; continue; }
+				score += _min(_abs(graph.vertex_position(n).y - p.y) * 6.f, 3.f);
+			}
+			if (score >= best_score) continue;
+			collide::rq_result hit;
+			Fvector from = p;
+			from.y += 1.f;
+			if (Level().ObjectSpace.RayPick(from, Fvector().set(0.f, 1.f, 0.f), 30.f, collide::rqtStatic, hit, nullptr))
+				score += 8.f;
+		}
+		if (score < best_score) { best_score = score; best = i; }
+	}
+	if (best == u32(-1)) return res;
+	const Fvector p = graph.vertex_position(best);
+	xr_sprintf(res, "%.3f;%.3f;%.3f", p.x, p.y, p.z);
+	return res;
 }
 
 static bool coop_is_down(int actor_id)
@@ -2355,6 +2477,8 @@ void CLevel::script_register(lua_State *L)
 		def("coop_talk_set_busy",				coop_talk_set_busy_lua), // COOP: talk4
 		def("coop_talk_npc_busy",				coop_talk_npc_busy_lua), // COOP: talk4
 		def("coop_rtalk_begin",					coop_rtalk_begin_lua), // COOP: talk4
+		def("coop_rtalk_begin_as",				coop_rtalk_begin_as_lua), // COOP: talk20
+		def("coop_talk_watch_host",				coop_talk_watch_host_lua), // COOP: talk20
 		def("coop_rtalk_pick",					coop_rtalk_pick_lua), // COOP: talk4
 		def("coop_rtalk_poll",					coop_rtalk_poll_lua), // COOP: talk4
 		def("coop_rtalk_end",					coop_rtalk_end_lua), // COOP: talk4
@@ -2374,6 +2498,10 @@ void CLevel::script_register(lua_State *L)
 		def("coop_med_apply",					coop_med_apply), // COOP: med1
 		def("coop_med_apply_remote",			coop_med_apply_remote), // COOP: med5
 		def("coop_med_consume",				coop_med_consume), // COOP: med1
+		def("coop_set_health_floor",			coop_set_health_floor), // COOP: floor1
+		def("coop_active_task_id",			coop_active_task_id_lua), // COOP: tpq1
+		def("coop_task_target",				coop_task_target_lua), // COOP: tpq1
+		def("coop_ground_point",				coop_ground_point_lua), // COOP: tpq1
 		def("coop_is_down",					coop_is_down), // COOP: down2
 		def("coop_revive",					coop_revive), // COOP: down2
 		def("coop_help",					coop_help), // COOP: down9

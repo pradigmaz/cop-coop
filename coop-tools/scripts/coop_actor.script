@@ -61,6 +61,23 @@ local function coop_guard_pda_tabs()
     if not ok then coop_log("[coop] PDA tab guard not installed: " .. tostring(err)) end
 end
 
+-- COOP: bag1 -- "lay down the backpack" of the new-mechanics addon asks the A-Life, which a client does not have: the request goes to the host (coop_net bagput).
+local bag_done = false
+local function coop_hook_backpack()
+    if bag_done or alife() ~= nil then return end
+    local ok, err = pcall(function()
+        local orig = lz_new_mechanics.deploy_backpack
+        if type(orig) ~= "function" then error("no deploy_backpack") end
+        lz_new_mechanics.deploy_backpack = function(item)
+            if alife() ~= nil then return orig(item) end
+            if item and item:section() == "itm_backpack" then coop_net.send_host("bagput", tostring(item:id())) end
+            return false
+        end
+        bag_done = true
+    end)
+    if not ok then coop_log("[coop] backpack hook not installed: " .. tostring(err)) end
+end
+
 -- COOP: surge fix. xr_sound.stop_sound_looped indexes looped_sound[id][name]; a respawned actor has a new id without that entry (fatal at the end of a surge).
 local snd_done, snd_err = false, 0
 local function coop_guard_sound()
@@ -533,6 +550,7 @@ function init(obj)
     coop_guard_meet() -- COOP: meet1 (look target of the meet scheme)
     coop_guard_watch() -- COOP: watch after reconnect
     coop_guard_pda_tabs() -- COOP: PDA tab errors must not crash the client
+    coop_hook_backpack() -- COOP: bag1
     coop_guard_engine_key() -- COOP: fix1 (B3)
     obj:bind_object(coop_actor_binder(obj))
 end
@@ -766,7 +784,9 @@ function coop_actor_binder:task_callback(_task, _state)
     local ok, err = pcall(function()
         if _state ~= task.fail then
             local kind = (_state == task.completed) and "complete" or "new"
-            news_manager.send_task(db.actor, kind, _task)
+            -- COOP: talk22 a client with an open dialog window gets the line of the host there, its own copy would be the second one
+            local in_window = alife() == nil and level.coop_talk_watching ~= nil and level.coop_talk_watching() == true
+            if not in_window then news_manager.send_task(db.actor, kind, _task) end
             -- COOP: bunkB1-plaque. A task given in a dialog of a CLIENT (the host runs it with db.actor = his body): news_manager.send_task works on db.actor, so the plaque went to the body of the
             -- client (his dialog window) and the host got only the sound. The host body gets the same message (the other clients get it from the task mirror).
             pcall(function()
@@ -803,6 +823,8 @@ function coop_actor_binder:update(delta)
     pcall(function() coop_talk.client_tick() end) -- COOP: talk1 (loads the script that listens to the shared dialog of the host)
     pcall(function() coop_task.client_tick() end) -- COOP: tasks1 (a client makes the tasks of the host, with the map marks; the host does nothing here)
     pcall(function() coop_net.skad_slow_tick() end) -- COOP: skad7 (a client: the safety end of the slow motion of the Skadovsk scene)
+    pcall(function() coop_skad.tick() end) -- COOP: skad9 (the Skadovsk story for every player: pelengators, gear, health floor, models)
+    pcall(function() coop_net.bag_tick() end) -- COOP: bag1 (the backpack of a client: repacking and the map mark)
     if alife() == nil then -- COOP: talk3 (a client: the sound queue of the news. xr_sound.update calls the theme callback, it reads db.storage of the actor, a client has none: the callback fails, the queue entry stays and NO later sound plays. We finish the sound ourselves and always free the queue)
         pcall(function()
             local aid = self.object:id()

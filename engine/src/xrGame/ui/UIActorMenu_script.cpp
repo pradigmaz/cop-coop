@@ -459,6 +459,29 @@ void coop_actor_menu_owner_destroyed(CInventoryOwner* io)
 		menu.HideDialog();
 }
 
+// COOP: box1 -- CInventoryBox::net_Destroy: the window of a container closes BEFORE the box goes away, and forgets it (the pointer stays even after the window is closed).
+// A fatal of a client (release v0.15.0): CheckDistance called a method of a destroyed box, its memory already belonged to the renderer.
+void coop_actor_menu_box_destroyed(CInventoryBox* box)
+{
+	if (!box || !g_pGameLevel || IsGameTypeSingle())
+		return;
+	CUIGameCustom* ui = CurrentGameUI();
+	if (!ui)
+		return;
+	extern xrCriticalSection ui_lock; // HUDManager.cpp
+	xrCriticalSectionGuard coop_ui_guard(&ui_lock); // the window is updated by another thread
+	CUIActorMenu& menu = ui->ActorMenu();
+	if (menu.GetInvBox() != box)
+		return;
+	if (menu.IsShown())
+	{
+		Msg("! [coop] the box [%u] behind the open window is destroyed: the window is closed", u32(box->ID()));
+		menu.HideDialog();
+	}
+	if (!menu.IsShown())
+		menu.SetInvBox(nullptr);
+}
+
 bool CUIActorMenu::CanUpgradeItem( PIItem item )
 {
 	VERIFY( item );

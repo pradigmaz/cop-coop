@@ -2562,6 +2562,16 @@ public:
 	virtual void Save(IWriter* F) {}
 	virtual void Info(TInfo& I) { xr_strcpy(I, "COOP (client, development): move to the host"); }
 };
+// COOP: tp2 -- tpc / tpq / tpqd (development), the work is in Lua
+extern void coop_tp_cmd(LPCSTR which);
+class CCC_CoopTp : public IConsole_Command {
+	LPCSTR m_which;
+public:
+	CCC_CoopTp(LPCSTR N) : IConsole_Command(N), m_which(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { coop_tp_cmd(m_which); }
+	virtual void Save(IWriter* F) {}
+	virtual void Info(TInfo& I) { xr_strcpy(I, "COOP (development): tpc = the host moves to the client; tpq = to the quest selected in the PDA; tpqd = 30 m from it"); }
+};
 // COOP: rec3: coop_save [name] (host only): the same as F5 / "save <name>" in a coop game: saves the world AND the players into savedgames\coop\<name> (default: quicksave)
 class CCC_CoopSave : public IConsole_Command {
 public:
@@ -2596,6 +2606,9 @@ void CCC_RegisterCommands()
 	CMD1(CCC_CoopSeatPrev, "coop_seat_prev"); // COOP: seats5 (feature)
 	CMD1(CCC_CoopSave, "coop_save"); // COOP: rec3 (feature)
 	CMD1(CCC_CoopTph, "tph"); // COOP: tph1 (development)
+	CMD1(CCC_CoopTp, "tpc"); // COOP: tp2 (development)
+	CMD1(CCC_CoopTp, "tpq"); // COOP: tp2 (development)
+	CMD1(CCC_CoopTp, "tpqd"); // COOP: tp2 (development)
 	CMD1(CCC_CoopVoteOk, "coop_vote_ok"); // COOP: votel1
 	CMD1(CCC_CoopReconArm, "coop_recon_arm"); // COOP: recon2
 	CMD1(CCC_CoopReconOff, "coop_recon_off"); // COOP: recon2

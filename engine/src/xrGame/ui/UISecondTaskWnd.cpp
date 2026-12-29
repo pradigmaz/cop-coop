@@ -28,6 +28,7 @@
 #include "UIInventoryUtilities.h"
 #include "../Level.h"
 #include "../GametaskManager.h"
+extern shared_str g_coop_pda_task; // COOP: tpq2 (GametaskManager.cpp)
 #include "../Actor.h"
 
 
@@ -328,6 +329,7 @@ void UITaskListWndItem::SendMessage( CUIWindow* pWnd, s16 msg, void* pData )
 	{
 		if ( msg == BUTTON_DOWN )
 		{
+			g_coop_pda_task = m_task->m_ID; // COOP: tpq2
 			Level().GameTaskManager()->SetActiveTask( m_task );
 			return;
 		}

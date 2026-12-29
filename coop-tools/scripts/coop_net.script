@@ -92,12 +92,122 @@ end
 
 register("stash", on_stash)
 
+-- ---- COOP: bag1 -- the deployable backpack (new mechanics addon) for a client: a client cannot create objects, so the host lays it down and packs it back ----
+local BAG_BOX, BAG_ITEM, BAG_SPOT = "lz_nm_backpack_box", "itm_backpack", "ui_pda2_actor_box_location"
+local bag_wait = {}  -- host: box id -> a client has just taken something out of it
+local bag_boxes = {} -- host: boxes laid down by clients
+local bag_spots = {} -- client: box id -> the map mark waits for the object to arrive
+local bag_next = 0
+
+local function bag_has_items(se)
+    for _ in alife():get_children(se) do return true end
+    return false
+end
+
+function bag_watch(box_id, actor_id)
+    bag_wait[box_id] = { who = actor_id, due = time_global() + 150, till = time_global() + 3000 }
+end
+
+-- COOP: bag2 -- the message of the addon about the backpack is shown to the player it belongs to (in solo the addon shows it itself)
+local function bag_note(actor_id, text_id)
+    send("bagnote", tostring(actor_id) .. "," .. text_id)
+end
+
+register("bagnote", function(payload)
+    local who, text_id = string.match(payload, "^(%d+),([%w_]+)$")
+    if who == nil or alife() ~= nil or db.actor == nil or tonumber(who) ~= db.actor:id() then return end
+    pcall(news_manager.send_tip, db.actor, text_id, nil, nil, nil, nil)
+end)
+
+local function bag_pack(se, actor_id)
+    local sim, pl = alife(), level.object_by_id(actor_id)
+    if pl == nil or not pl:alive() then return end
+    if sim:create(BAG_ITEM, pl:position(), pl:level_vertex_id(), db.actor:game_vertex_id(), actor_id) == nil then return end
+    pcall(level.map_remove_object_spot, se.id, BAG_SPOT)
+    pcall(function() lz_nm_beacons.unregister_personal_stash(se.id) end)
+    sim:release(se, true)
+    bag_note(actor_id, "lz_nm_backpack_packed") -- COOP: bag2
+    nlog("[coop-bag] the backpack is packed back by player " .. tostring(actor_id))
+end
+
+register_client("bagput", function(actor_id, payload)
+    local iid, sim, pl = tonumber(payload), alife(), level.object_by_id(actor_id)
+    if iid == nil or sim == nil or pl == nil or not pl:alive() then return end
+    local se = sim:object(iid, true)
+    if se == nil or se.parent_id ~= actor_id or se:section_name() ~= BAG_ITEM then
+        nlog("[coop-bag] deploy refused: item " .. tostring(iid) .. " of player " .. tostring(actor_id) .. " (known to the host " .. tostring(se ~= nil) .. ")")
+        return
+    end
+    local lv = level.vertex_id(pl:position())
+    if lv == nil or lv < 0 or lv >= 4294967295 then lv = db.actor:level_vertex_id() end
+    local box = sim:create(BAG_BOX, pl:position(), lv, db.actor:game_vertex_id())
+    if box == nil then return end
+    pcall(function() level.map_add_object_spot_ser(box.id, BAG_SPOT, game.translate_string("lz_nm_backpack_marker")) end)
+    pcall(function() lz_nm_beacons.register_personal_stash(box.id) end)
+    sim:release(se, true)
+    bag_boxes[box.id] = true
+    send("bagspot", tostring(box.id))
+    bag_note(actor_id, "lz_nm_backpack_deployed") -- COOP: bag2
+    nlog("[coop-bag] player " .. tostring(actor_id) .. " laid his backpack down, box " .. tostring(box.id))
+end)
+
+register("bagspot", function(payload)
+    local id = tonumber(payload)
+    if alife() == nil and id then bag_spots[id] = time_global() + 15000 end
+end)
+
+register("bagoff", function(payload)
+    local id = tonumber(payload)
+    if alife() ~= nil or id == nil then return end
+    bag_spots[id] = nil
+    pcall(level.map_remove_object_spot, id, BAG_SPOT)
+end)
+
+-- both sides, from the update of the local actor
+function bag_tick()
+    local now = time_global()
+    if now < bag_next then return end
+    bag_next = now + 200
+    local sim = alife()
+    if sim == nil then
+        for id, till in pairs(bag_spots) do
+            if level.object_by_id(id) ~= nil then
+                pcall(function() level.map_add_object_spot(id, BAG_SPOT, game.translate_string("lz_nm_backpack_marker")) end)
+                bag_spots[id] = nil
+            elseif now > till then
+                bag_spots[id] = nil
+            end
+        end
+        return
+    end
+    for id, w in pairs(bag_wait) do
+        if now >= w.due then
+            local box, se = level.object_by_id(id), sim:object(id, true)
+            if box == nil or se == nil then
+                bag_wait[id] = nil
+            elseif box:is_inv_box_empty() and not bag_has_items(se) then
+                bag_wait[id] = nil
+                bag_pack(se, w.who)
+            elseif now >= w.till then
+                bag_wait[id] = nil
+            end
+        end
+    end
+    for id in pairs(bag_boxes) do
+        if sim:object(id, true) == nil then
+            bag_boxes[id] = nil
+            send("bagoff", tostring(id))
+        end
+    end
+end
+
 -- ---- stash boxes: what a client does with a box is replayed on the host (the stash manager lives there) ----
 register_client("boxtake", function(actor_id, payload)
     local box_s, item_s = string.match(payload, "^(%d+),(%d+)$")
     if not box_s then return end
     local box = level.object_by_id(tonumber(box_s))
     local item = level.object_by_id(tonumber(item_s))
+    if box and box:section() == BAG_BOX then bag_watch(box:id(), actor_id) end -- COOP: bag1
     if box and item then
         -- COOP: stats2: the stash found by this client counts for this client (coop_stats compares the world counters before and after)
         pcall(function() coop_stats.ctx_begin(actor_id) end)
@@ -192,10 +302,12 @@ end)
 -- ---- COOP: npcspot1 -- the map icons of NPC (trader, mechanic, medic, quest NPC, guide) are added by scripts on the HOST only; the host lists them, the clients put them on their own map ----
 -- host -> clients: "npcspot|<id>,<mask>;..." (mask = digits of NPC_SPOTS). A client adds an icon only for an NPC that is online for it, and drops what the host no longer has.
 local NPC_SPOTS = {
-    "ui_pda2_trader_location", "ui_pda2_mechanic_location", "ui_pda2_medic_location", "ui_pda2_quest_npc_location", "ui_pda2_scout_location"
+    "ui_pda2_trader_location", "ui_pda2_mechanic_location", "ui_pda2_medic_location", "ui_pda2_quest_npc_location", "ui_pda2_scout_location",
+    "red_location" -- COOP: spot1 -- the big red marks of the mutants of a story walk (pf_skad_pack)
 }
 local NPC_SPOT_HINTS = {
-    "st_ui_pda_legend_trader", "st_ui_pda_legend_mechanic", "st_ui_pda_legend_medic", "st_ui_pda_legend_vip", "st_ui_pda_legend_scout"
+    "st_ui_pda_legend_trader", "st_ui_pda_legend_mechanic", "st_ui_pda_legend_medic", "st_ui_pda_legend_vip", "st_ui_pda_legend_scout",
+    "" -- COOP: spot1
 }
 local npcspot_next = 0
 local npcspot_last = nil
@@ -513,37 +625,140 @@ end
 
 register("smarks", on_smarks)
 
--- ---- COOP: tph1 -- development command "tph" (console): a client moves to the host. The engine calls tph() on the machine where the command is typed; a client asks the host,
--- the host answers with its position (the player key is inside the payload, only that client acts), the client moves ITSELF (set_actor_position on its local hero).
--- On the host (or in a solo game) the command only prints a line.
+-- ---- COOP: tph1 / tp2 -- development teleport commands (console). Who may move whom:
+--   tph  on a client: the client moves to the host.  tph on the host: the client moves to the host (only with exactly one client).
+--   tpc  on the host: the host moves to the client (only with exactly one client).  tpc on a client: nothing, a line in the log.
+--   tpq  this machine's player moves to the mark of the quest selected in its PDA.  tpqd: to flat ground 30 m from it.
+-- The host computes every destination (it has the whole world and the level graph); a player moves ITSELF (set_actor_position on the local hero).
+local function tmsg(text)
+    pcall(function() log1("! [coop] " .. text) end)
+    nlog("[coop-tp] " .. text)
+end
+
+local function clients()
+    local res = {}
+    local me = db.actor and db.actor:id() or -1
+    if coop_actor and coop_actor.players then
+        for id, o in pairs(coop_actor.players()) do
+            if id ~= me and level.object_by_id(id) ~= nil then res[#res + 1] = id end
+        end
+    end
+    return res
+end
+
+local function behind(o)
+    local ok, p, d = pcall(function() return o:position(), o:direction() end)
+    if not ok or p == nil or d == nil then return nil end
+    return p.x - d.x * 1.5, p.y + 0.3, p.z - d.z * 1.5 -- 1.5 m behind, 0.3 m up
+end
+
+local function move_me(x, y, z)
+    local me = db.actor
+    if me == nil or not me:alive() then tmsg("teleport: the player is dead") return end
+    me:set_actor_position(vector():set(x, y, z))
+    nlog(string.format("[coop-tp] moved to %.1f %.1f %.1f", x, y, z))
+end
+
+local function send_to(actor_id, x, y, z)
+    if db.actor and actor_id == db.actor:id() then move_me(x, y, z) return end
+    send("tphpos", string.format("%s|%.3f|%.3f|%.3f", tostring(actor_id), x, y, z))
+end
+
+local function reply(actor_id, text)
+    if db.actor and actor_id == db.actor:id() then tmsg(text) return end
+    send("tpmsg", tostring(actor_id) .. "|" .. text)
+end
+
 function tph()
     local me = db.actor
     if me == nil then return end
-    if OnServer() then
-        printf("%s", "[coop-tph] you are the host (or a solo game): nothing to do")
+    if not OnServer() then
+        nlog("[coop-tph] client: asks the host for its position")
+        send_host("tphreq", "")
         return
     end
-    nlog("[coop-tph] client: asks the host for its position")
-    send_host("tphreq", "")
+    local list = clients()
+    if #list ~= 1 then tmsg("tph: works only with exactly one client (clients now: " .. #list .. ")") return end
+    local x, y, z = behind(me)
+    if x then send_to(list[1], x, y, z) end
 end
 
 register_client("tphreq", function(actor_id, payload)
     local h = db.actor
     if h == nil then return end
-    local ok, p, d = pcall(function() return h:position(), h:direction() end)
-    if not ok or p == nil or d == nil then return end
-    local x, y, z = p.x - d.x * 1.5, p.y + 0.3, p.z - d.z * 1.5 -- 1.5 m behind the host, 0.3 m up
+    local x, y, z = behind(h)
+    if x == nil then return end
     nlog(string.format("[coop-tph] host: the player %s is sent to %.1f %.1f %.1f", tostring(actor_id), x, y, z))
-    send("tphpos", string.format("%s|%.3f|%.3f|%.3f", tostring(actor_id), x, y, z))
+    send_to(actor_id, x, y, z)
 end)
 
 register("tphpos", function(payload)
     local id, x, y, z = string.match(payload, "^(%d+)|([^|]+)|([^|]+)|([^|]+)$")
     local me = db.actor
     if id == nil or me == nil or tonumber(id) ~= me:id() then return end
-    me:set_actor_position(vector():set(tonumber(x), tonumber(y), tonumber(z)))
-    nlog("[coop-tph] client: moved to the host")
+    move_me(tonumber(x), tonumber(y), tonumber(z))
 end)
+
+register("tpmsg", function(payload)
+    local id, text = string.match(payload, "^(%d+)|(.*)$")
+    if id and db.actor and tonumber(id) == db.actor:id() then tmsg(text) end
+end)
+
+local function split4(s)
+    local lvl, x, y, z = string.match(s or "", "^([^;]*);([^;]+);([^;]+);([^;]+)$")
+    if lvl == nil then return nil end
+    return lvl, tonumber(x), tonumber(y), tonumber(z)
+end
+
+-- host: move actor_id to the quest mark (dist 0) or dist meters away from it. theirs = the mark as that machine sees it (used when the host has no such task).
+local function quest_jump(actor_id, dist, task_id, theirs)
+    if not (level.coop_task_target and level.coop_ground_point) then tmsg("tpq: the engine is old") return end
+    local target = level.coop_task_target(task_id)
+    if target == nil or target == "" then target = theirs end
+    local lvl, x, y, z = split4(target)
+    if lvl == nil then reply(actor_id, "tpq: the selected quest has no mark on the map") return end
+    if lvl ~= level.name() then reply(actor_id, "tpq: the quest mark is on another location (" .. lvl .. ")") return end
+    local p = level.coop_ground_point(x, y, z, dist)
+    local px, py, pz = string.match(p or "", "^([^;]+);([^;]+);([^;]+)$")
+    if px == nil then reply(actor_id, "tpq: no standing place found near the mark") return end
+    nlog(string.format("[coop-tpq] host: player %s, task %s, dist %s -> %s", tostring(actor_id), tostring(task_id), tostring(dist), p))
+    send_to(actor_id, tonumber(px), tonumber(py) + 0.2, tonumber(pz))
+end
+
+local function tpq(dist)
+    local me = db.actor
+    if me == nil or not level.coop_active_task_id then return end
+    local tid = level.coop_active_task_id()
+    if tid == nil or tid == "" then tmsg("tpq: no quest is selected in the PDA") return end
+    if OnServer() then
+        quest_jump(me:id(), dist, tid, "")
+    else
+        send_host("tpqreq", tostring(dist) .. "|" .. tid .. "|" .. (level.coop_task_target(tid) or ""))
+    end
+end
+
+register_client("tpqreq", function(actor_id, payload)
+    local dist, tid, theirs = string.match(payload, "^(%d+)|([^|]*)|(.*)$")
+    if dist == nil then return end
+    quest_jump(actor_id, tonumber(dist), tid, theirs)
+end)
+
+function tp_cmd(which)
+    if db.actor == nil then return end
+    if which == "tpc" then
+        if not OnServer() then tmsg("tpc: you are the client! Only the host can use tpc") return end
+        local list = clients()
+        if #list ~= 1 then tmsg("tpc: works only with exactly one client (clients now: " .. #list .. ")") return end
+        local o = level.object_by_id(list[1])
+        if o == nil then return end
+        local x, y, z = behind(o)
+        if x then move_me(x, y, z) end
+    elseif which == "tpq" then
+        tpq(0)
+    elseif which == "tpqd" then
+        tpq(30)
+    end
+end
 
 -- COOP: marks1 -- shared PDA marks. The mark window (engine) calls share_mark when the toggle is on.
 -- payload: from;level;x;y;z;spot;gps;name
@@ -1009,7 +1224,9 @@ register("skadroom", function(payload)
     if not id then return end
     local is_open = (o == "1")
     local is_unlocked = (u == "1")
-    skad_room_state[id] = { open = is_open, unlocked = is_unlocked }
+    local st = skad_room_state[id] or {} -- COOP: skad10 -- the binder of the door animates it and keeps its position here
+    st.open, st.unlocked = is_open, is_unlocked
+    skad_room_state[id] = st
     local obj = level.object_by_id(id)
     if obj then
         pcall(function()
@@ -1017,11 +1234,6 @@ register("skadroom", function(payload)
                 obj:set_tip_text("pf_skad_room_locked")
             else
                 obj:set_tip_text(is_open and "pf_skad_room_close" or "pf_skad_room_open")
-            end
-            local ph = obj:get_physics_object()
-            if ph then
-                ph:stop_anim()
-                ph:anim_time_set(is_open and 3.3 or 0)
             end
         end)
     end

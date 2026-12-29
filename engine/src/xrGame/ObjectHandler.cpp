@@ -3,6 +3,7 @@
 #if !USE_OLD_OBJECT_PLANNER
 #include "ObjectHandler.h"
 #include "ObjectHandlerSpace.h"
+#include "Level.h" // COOP: npcweap2
 #include "ai_monster_space.h"
 #include "xrServer_Objects_ALife_Monsters.h"
 #include "WeaponMagazined.h"
@@ -141,10 +142,19 @@ bool CObjectHandler::goal_reached	()
 	return					(m_planner->GoapPlanner.IsReached());
 }
 
+// COOP: npcweap2 -- a client has no AI: the planner never says "on the back" there, so every frame it took the weapon of an NPC back into its hands.
+// The host sends what it draws (coop_strapped_now), CWeapon::strapped_mode of the client is filled from the net state and is not touched by the planner.
+bool CObjectHandler::coop_strapped_now	() const
+{
+	return						(m_planner && m_planner->bStrapped);
+}
+
 void CObjectHandler::weapon_bones	(int &b0, int &b1, int &b2) const
 {
 	CWeapon						*weapon = inventory().ActiveItem() ? inventory().ActiveItem()->cast_weapon() : NULL;
-	if (!weapon || !m_planner->bStrapped) {
+	const bool					coop_client = !IsGameTypeSingle() && OnClient(); // COOP: npcweap2
+	const bool					strapped = coop_client ? (weapon && weapon->strapped_mode() && weapon->can_be_strapped()) : m_planner->bStrapped;
+	if (!weapon || !strapped) {
 		if (weapon)
 			weapon->strapped_mode	(false);
 		b0						= m_r_hand;
@@ -180,6 +190,8 @@ bool CObjectHandler::weapon_strapped	() const
 void CObjectHandler::actualize_strap_mode	(CWeapon *weapon) const
 {
 	VERIFY						(weapon);
+	if (!IsGameTypeSingle() && OnClient()) // COOP: npcweap2 -- the flag comes from the host
+		return;
 
 	if (!m_planner->bStrapped) {
 //		Msg						( "[%6d][%s] actualizing: weapon_strapped = false", Device.dwTimeGlobal, m_planner->GetOwner()->cName().c_str() );

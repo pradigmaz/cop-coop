@@ -1806,10 +1806,12 @@ void CActor::CoopDownUpdate()
 	}
 }
 
+extern void coop_eat_wait_update(); // COOP: skad9 eat (ui/UIActorMenuInventory.cpp)
 void CActor::UpdateCL()
 {
 	PROF_EVENT("CActor UpdateCL");
 	CoopDownUpdate(); // COOP: down1
+	if (!IsGameTypeSingle() && !OnServer() && this == Actor()) coop_eat_wait_update(); // COOP: skad9 eat
 
 	if (g_dedicated_server && g_Alive())
 	{

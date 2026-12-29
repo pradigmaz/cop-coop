@@ -423,6 +423,8 @@ public:
 	void					CoopSetHelp(float seconds);
 	bool					CoopDowned() const { return m_coop_down; }
 	bool					CoopDownDying() const { return m_coop_down_dying; }
+	// COOP: floor1 -- health floor of a story fight (the solo HP lock of the Skadovsk assault); 0 = off. A script sets it on the host and on the owner's machine.
+	float					m_coop_health_floor = 0.f;
 	float					CoopDownLeft() const { return m_coop_down_left; }
 	float					CoopDownTotal() const { return m_coop_down_total; }
 	u32						CoopDownGiveUpSince() const { return m_coop_down_gsince; }

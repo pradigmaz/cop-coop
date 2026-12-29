@@ -303,7 +303,9 @@ local function ensure_task(rec)
             pcall(function()
                 gt:set_title(rec.title)
                 gt:set_description(rec.descr)
-                news_manager.send_task(db.actor, "updated", gt, detail)
+                if not (level.coop_talk_watching and level.coop_talk_watching()) then -- COOP: talk22 (the window has the line of the host)
+                    news_manager.send_task(db.actor, "updated", gt, detail)
+                end
             end)
         end
     end

@@ -71,6 +71,30 @@ constexpr CustomUseAction custom_use_actions[] = {
 
 void move_item_from_to(u16 from_id, u16 to_id, u16 what_id);
 
+// COOP: skad9 eat -- a client eats straight from a box or a corpse: the item is taken first and eaten when it arrives (ClientEat needs it in the own inventory)
+static xr_vector<std::pair<u16, u32>> coop_eat_wait;
+void coop_eat_wait_update()
+{
+	for (size_t i = 0; i < coop_eat_wait.size();)
+	{
+		const u16 id = coop_eat_wait[i].first;
+		if (!g_pGameLevel || !Actor() || Device.dwTimeGlobal > coop_eat_wait[i].second)
+		{
+			coop_eat_wait.erase(coop_eat_wait.begin() + i);
+			continue;
+		}
+		CObject* obj = Level().Objects.net_Find(id);
+		PIItem item = obj ? smart_cast<PIItem>(obj) : nullptr;
+		if (item && item->m_pInventory == &Actor()->inventory() && item->object().H_Parent() && item->object().H_Parent()->ID() == Actor()->ID())
+		{
+			coop_eat_wait.erase(coop_eat_wait.begin() + i);
+			Actor()->inventory().ClientEat(item);
+			continue;
+		}
+		++i;
+	}
+}
+
 void CUIActorMenu::InitInventoryMode()
 {
 	m_pInventoryBagList->Show(true);
@@ -159,7 +183,13 @@ void CUIActorMenu::SendEvent_Item_Eat(PIItem pItem, u16 recipient)
         // COOP: a pure client uses an item on itself through the local animation path (like the hotkey): effect is applied locally, the server is notified from CEatableItem::EatableEffects
         if (!IsGameTypeSingle() && Level().IsClient() && Actor() && recipient == Actor()->ID())
         {
-                Actor()->inventory().ClientEat(pItem);
+                if (pItem->parent_id() != recipient)
+                { // COOP: skad9 eat
+                        move_item_from_to(pItem->parent_id(), recipient, pItem->object_id());
+                        coop_eat_wait.emplace_back(pItem->object_id(), Device.dwTimeGlobal + 5000);
+                }
+                else
+                        Actor()->inventory().ClientEat(pItem);
                 clear_highlight_lists();
                 return;
         }
