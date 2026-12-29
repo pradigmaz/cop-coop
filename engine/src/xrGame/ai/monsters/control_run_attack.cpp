@@ -89,8 +89,8 @@ void CControlRunAttack::on_event(ControlCom::EEventType type, ControlCom::IEvent
 		if (m_min_delay > 0 && m_max_delay > 0)
 		{
 			m_time_next_attack = time() + Random.randI(m_min_delay, m_max_delay);
-			m_man->notify(ControlCom::eventRunAttackEnd, 0);
 		}
+		m_man->notify(ControlCom::eventRunAttackEnd, 0);
 		break;
 	case ControlCom::eventAnimationStart: // handle blend params
 		{
@@ -102,8 +102,17 @@ void CControlRunAttack::on_event(ControlCom::EEventType type, ControlCom::IEvent
 			VERIFY					(blend);
 			if (blend == nullptr)
 			{
+				m_man->notify(ControlCom::eventRunAttackEnd, 0);
 				return;
 			}
+
+			const CEntityAlive* enemy = m_object->EnemyMan.get_enemy();
+			if (!enemy)
+			{
+				m_man->notify(ControlCom::eventRunAttackEnd, 0);
+				return;
+			}
+
 			// animation time
 			float					anim_time = blend->timeTotal / blend->speed;
 			
@@ -115,7 +124,7 @@ void CControlRunAttack::on_event(ControlCom::EEventType type, ControlCom::IEvent
 			float					path_dist		= anim_time * velocity.velocity.linear;
 
 			Fvector					dir;
-			dir.sub					(m_object->EnemyMan.get_enemy()->Position(), m_object->Position());
+			dir.sub					(enemy->Position(), m_object->Position());
 			dir.normalize_safe		();
 
 			Fvector					target_position;

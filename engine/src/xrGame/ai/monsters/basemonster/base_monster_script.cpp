@@ -431,7 +431,7 @@ void CBaseMonster::ProcessScripts()
 	// обновить мир (память, враги, объекты)
 	UpdateMemory								();
 	
-	anim().accel_deactivate					();
+	anim().ScheduledInit					();
 
 	// если из скрипта выбрано действие по универсальной схеме, выполнить его
 	if (m_script_state_must_execute) 	

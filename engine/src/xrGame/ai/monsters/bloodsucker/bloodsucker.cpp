@@ -993,20 +993,24 @@ void   CAI_Bloodsucker::release_stand_sleep_animation ()
 
 void CAI_Bloodsucker::sendToStartVampire(CActor* pA)
 {
+	if (!pA || !Level().Server) return;
+	CSE_Abstract* e_who = Level().Server->ID_to_entity(pA->ID());
+	if (!e_who || !e_who->owner) return;
 	NET_Packet	tmp_packet;
 	CGameObject::u_EventGen(tmp_packet, GE_BLOODSUCKER_VAMPIRE_START, ID());
 	//tmp_packet.w_u16(pA->ID());
-	CSE_Abstract* e_who = Level().Server->ID_to_entity(pA->ID());
 	xrClientData* xrCData = e_who->owner;
 	Level().Server->SendTo(xrCData->ID, tmp_packet, net_flags(TRUE, TRUE));
 }
 
 void CAI_Bloodsucker::sendToStopVampire()
 {
+	if (!CControlledActor::m_actor || !Level().Server) return;
+	CSE_Abstract* e_who = Level().Server->ID_to_entity(CControlledActor::m_actor->ID());
+	if (!e_who || !e_who->owner) return;
 	NET_Packet	tmp_packet;
 	CGameObject::u_EventGen(tmp_packet, GE_BLOODSUCKER_VAMPIRE_STOP, ID());
 	//tmp_packet.w_u16(CControlledActor::m_actor->ID());
-	CSE_Abstract* e_who = Level().Server->ID_to_entity(CControlledActor::m_actor->ID());
 	xrClientData* xrCData = e_who->owner;
 	Level().Server->SendTo(xrCData->ID, tmp_packet, net_flags(TRUE, TRUE));
 }
